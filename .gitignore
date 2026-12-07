@@ -1,0 +1,9 @@
+# Fish Audio key: built into the .nvda-addon package, never pushed to GitHub.
+fish_audio_key.txt
+# Saved voice choice on each PC.
+voice_choice.txt
+# Build output.
+*.nvda-addon
+# Python cache.
+__pycache__/
+*.pyc

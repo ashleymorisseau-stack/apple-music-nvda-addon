@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for addon/appModules/AppleMusic.py.
+"""Tests for addon/appModules/applemusic.py.
 
 Stubs the NVDA modules (appModuleHandler, scriptHandler, ui, api,
 controlTypes, keyboardHandler, tones) in sys.modules, then imports
@@ -15,10 +15,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE_PATH = ROOT / "addon" / "appModules" / "AppleMusic.py"
+MODULE_PATH = ROOT / "addon" / "appModules" / "applemusic.py"
 
 _messages = []
 _beeps = []
+_timers = []
 
 
 def _stub_script(description="", category="", gesture=""):
@@ -79,6 +80,25 @@ def _install_stubs():
     tones.beep = lambda freq, duration: _beeps.append((freq, duration))
     sys.modules["tones"] = tones
 
+    core = types.ModuleType("core")
+
+    class _Timer:
+        def __init__(self, ms, func):
+            self.ms = ms
+            self.func = func
+            self.stopped = False
+
+        def Stop(self):
+            self.stopped = True
+
+    def _call_later(ms, func, *args, **kwargs):
+        timer = _Timer(ms, func)
+        _timers.append(timer)
+        return timer
+
+    core.callLater = _call_later
+    sys.modules["core"] = core
+
 
 _install_stubs()
 
@@ -111,6 +131,8 @@ class TestAppModule(unittest.TestCase):
     def setUp(self):
         _messages.clear()
         _beeps.clear()
+        _timers.clear()
+        sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names.clear()
         sys.modules["api"]._foreground = None
         sys.modules["api"]._focus = None
 
@@ -118,17 +140,20 @@ class TestAppModule(unittest.TestCase):
         self.assertTrue(hasattr(apple_music, "AppModule"))
         self.assertTrue(issubclass(apple_music.AppModule, _FakeAppModule))
 
-    def test_seventeen_scripts_registered_with_unique_gestures(self):
+    def test_twenty_one_scripts_registered_with_unique_gestures(self):
         expected = {
             "script_announceNowPlaying": "kb:NVDA+control+w",
             "script_jumpToSearch": "kb:NVDA+control+s",
             "script_jumpToPlaylists": "kb:NVDA+control+p",
             "script_listPlaylists": "kb:NVDA+control+shift+l",
+            "script_choosePlaylist": "kb:NVDA+control+shift+p",
             "script_goToFavoriteSongs2": "kb:NVDA+control+f",
             "script_playFavoriteSongs2FromStart": "kb:NVDA+shift+g",
             "script_playPause": "kb:NVDA+control+space",
             "script_stop": "kb:NVDA+control+t",
             "script_nextSong": "kb:NVDA+control+right",
+            "script_skipSong": "kb:NVDA+control+k",
+            "script_toggleAutoPlay": "kb:NVDA+control+shift+n",
             "script_previousSong": "kb:NVDA+control+left",
             "script_fastForward": "kb:NVDA+control+shift+right",
             "script_rewind": "kb:NVDA+control+shift+left",
@@ -138,8 +163,9 @@ class TestAppModule(unittest.TestCase):
             "script_showShortcuts": "kb:NVDA+control+h",
             "script_toggleVoice": "kb:NVDA+control+shift+v",
             "script_syncLibraryHint": "kb:NVDA+control+shift+h",
+            "script_showMenu": "kb:NVDA+control+shift+m",
         }
-        self.assertEqual(len(expected), 18)
+        self.assertEqual(len(expected), 22)
         gestures = []
         for name, gesture in expected.items():
             func = getattr(apple_music.AppModule, name, None)
@@ -163,6 +189,7 @@ class TestAppModule(unittest.TestCase):
             "script_fastForward", "script_rewind", "script_addFocusedSongToFavoriteSongs2",
             "script_downloadFocusedSong", "script_downloadFavoriteSongs2",
             "script_showShortcuts", "script_syncLibraryHint",
+            "script_choosePlaylist", "script_skipSong", "script_toggleAutoPlay",
         ):
             _messages.clear()
             getattr(module, name)(None)
@@ -344,6 +371,306 @@ class TestAppModule(unittest.TestCase):
         self.assertTrue(_messages)
         self.assertIn("Sync Library", _messages[-1])
         self.assertIn("General", _messages[-1])
+
+
+class TestChosenPlaylist(unittest.TestCase):
+    """Choose a playlist from a list, then every playlist shortcut uses it."""
+
+    def setUp(self):
+        _messages.clear()
+        _timers.clear()
+        self._original_choose = apple_music._choose_from_list
+        self.albanian = FakeObj("Albanian Lex")
+        self.fav2 = FakeObj("Favorite Songs 2")
+        self.sidebar = FakeObj("Playlists", [self.albanian, self.fav2])
+        self.play = FakeObj("Play")
+        self.download = FakeObj("Download")
+        sys.modules["api"]._foreground = FakeObj(
+            "Apple Music", [self.sidebar, self.play, self.download]
+        )
+        sys.modules["api"]._focus = None
+
+    def tearDown(self):
+        apple_music._choose_from_list = self._original_choose
+
+    def _choose(self, name):
+        shown = {}
+
+        def fake_choose(title, names, on_choice):
+            shown["title"] = title
+            shown["names"] = list(names)
+            on_choice(name)
+            return True
+
+        apple_music._choose_from_list = fake_choose
+        module = _make_module()
+        module.script_choosePlaylist(None)
+        return module, shown
+
+    def test_playlists_shown_in_a_list_with_current_one_first(self):
+        _module, shown = self._choose("Albanian Lex")
+        self.assertEqual(shown["names"], ["Favorite Songs 2", "Albanian Lex"])
+
+    def test_choosing_sets_current_playlist_and_opens_it(self):
+        module, _shown = self._choose("Albanian Lex")
+        self.assertEqual(module._playlist, "Albanian Lex")
+        self.assertTrue(self.albanian.action_called)
+        self.assertTrue(any("opening Albanian Lex" in m and "Ashley" in m for m in _messages))
+
+    def test_play_from_start_uses_chosen_playlist(self):
+        module, _shown = self._choose("Albanian Lex")
+        _messages.clear()
+        module.script_playFavoriteSongs2FromStart(None)
+        self.assertTrue(self.play.action_called)
+        self.assertTrue(any("playing Albanian Lex from the beginning" in m for m in _messages))
+        self.assertFalse(any("Favorite Songs 2" in m for m in _messages))
+
+    def test_download_uses_chosen_playlist(self):
+        module, _shown = self._choose("Albanian Lex")
+        _messages.clear()
+        module.script_downloadFavoriteSongs2(None)
+        self.assertTrue(any("downloading Albanian Lex for you" in m for m in _messages))
+        self.assertTrue(any("finished downloading Albanian Lex" in m for m in _messages))
+
+    def test_add_song_uses_chosen_playlist(self):
+        module, _shown = self._choose("Albanian Lex")
+        _messages.clear()
+        song = FakeObj("One Track Mind - Naika")
+        add = FakeObj("Add to Playlist")
+        sys.modules["api"]._focus = song
+        sys.modules["api"]._foreground = FakeObj("Apple Music", [self.sidebar, add])
+        module.script_addFocusedSongToFavoriteSongs2(None)
+        self.assertTrue(any("added One Track Mind by Naika to Albanian Lex" in m for m in _messages))
+
+    def test_cancelled_list_changes_nothing(self):
+        apple_music._choose_from_list = lambda title, names, on_choice: True
+        module = _make_module()
+        module.script_choosePlaylist(None)
+        self.assertEqual(module._playlist, "Favorite Songs 2")
+
+    def test_list_cannot_be_shown_says_so(self):
+        apple_music._choose_from_list = lambda title, names, on_choice: False
+        _make_module().script_choosePlaylist(None)
+        self.assertTrue(any("couldn't show the list" in m and "Ashley" in m for m in _messages))
+
+    def test_exact_name_beats_partial_match(self):
+        longer = FakeObj("Favorite Songs 2")
+        shorter = FakeObj("Favorite Songs")
+        root = FakeObj("Apple Music", [longer, shorter])
+        self.assertIs(apple_music._find_playlist(root, "Favorite Songs"), shorter)
+        self.assertIs(apple_music._find_playlist(root, "favorite songs 2"), longer)
+        self.assertIs(apple_music._find_playlist(root, "Favorite"), longer)
+
+
+class TestMenu(unittest.TestCase):
+    """The Apple Music Helper menu: every command, each with its shortcut."""
+
+    def setUp(self):
+        _messages.clear()
+        _timers.clear()
+        self._original_show = apple_music._show_menu
+        sys.modules["api"]._foreground = FakeObj("Apple Music")
+        sys.modules["api"]._focus = None
+
+    def tearDown(self):
+        apple_music._show_menu = self._original_show
+
+    @staticmethod
+    def _gesture_for(shortcut):
+        keys = shortcut.replace("Right Arrow", "right").replace("Left Arrow", "left")
+        parts = keys.split("+")
+        return "kb:" + "+".join(["NVDA"] + [p.lower() for p in parts[1:]])
+
+    def test_every_item_runs_a_real_script_and_shows_its_real_shortcut(self):
+        for text, shortcut, name in apple_music.MENU_ITEMS:
+            func = getattr(apple_music.AppModule, "script_" + name, None)
+            self.assertIsNotNone(func, f"menu item {text!r} has no script")
+            self.assertEqual(
+                func._script_gesture, self._gesture_for(shortcut),
+                f"menu item {text!r} shows the wrong shortcut",
+            )
+
+    def test_menu_has_every_command_except_itself(self):
+        in_menu = {"script_" + name for _t, _s, name in apple_music.MENU_ITEMS}
+        all_scripts = {
+            n for n in dir(apple_music.AppModule)
+            if n.startswith("script_") and callable(getattr(apple_music.AppModule, n))
+        }
+        self.assertEqual(all_scripts - in_menu, {"script_showMenu"})
+
+    def _open(self, module, pick=None):
+        shown = {}
+
+        def fake_show(title, labels, on_choice):
+            shown["title"] = title
+            shown["labels"] = list(labels)
+            if pick is not None:
+                on_choice(pick)
+            return True
+
+        apple_music._show_menu = fake_show
+        module.script_showMenu(None)
+        return shown
+
+    def test_menu_is_called_apple_music_helper_and_labels_name_shortcuts(self):
+        shown = self._open(_make_module())
+        self.assertEqual(shown["title"], "Apple Music Helper")
+        self.assertIn("Skip this song and hear the next one (NVDA+Control+K)", shown["labels"])
+        self.assertIn("Go to Favorite Songs 2 (NVDA+Control+F)", shown["labels"])
+        self.assertIn("Auto play next song, now off (NVDA+Control+Shift+N)", shown["labels"])
+
+    def test_labels_follow_chosen_playlist_and_auto_play(self):
+        module = _make_module()
+        module._playlist = "Albanian Lex"
+        module.script_toggleAutoPlay(None)
+        shown = self._open(module)
+        self.assertIn("Play Albanian Lex from the start (NVDA+Shift+G)", shown["labels"])
+        self.assertIn("Auto play next song, now on (NVDA+Control+Shift+N)", shown["labels"])
+
+    def test_choosing_an_item_runs_it_after_apple_music_is_back(self):
+        index = [n for _t, _s, n in apple_music.MENU_ITEMS].index("showShortcuts")
+        module = _make_module()
+        self._open(module, pick=index)
+        self.assertEqual(_messages, [], "nothing runs while the menu is still closing")
+        self.assertEqual(len(_timers), 1)
+        _timers[0].func()
+        self.assertTrue(any("here are your shortcuts" in m for m in _messages))
+
+    def test_menu_that_cannot_open_says_so(self):
+        apple_music._show_menu = lambda title, labels, on_choice: False
+        _make_module().script_showMenu(None)
+        self.assertTrue(any("couldn't open the Apple Music Helper menu" in m for m in _messages))
+
+
+class TestSkipAndAutoPlay(unittest.TestCase):
+    def setUp(self):
+        _messages.clear()
+        _timers.clear()
+        sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names.clear()
+        self.next_button = FakeObj("Next")
+        self.transport = FakeObj("Pause")
+        self.remaining = FakeObj("-0:03")
+        self.window = FakeObj(
+            "Song A - Artist A", [self.transport, self.remaining, self.next_button]
+        )
+        sys.modules["api"]._foreground = self.window
+        sys.modules["api"]._focus = None
+
+    def _tick(self, module):
+        module._watch_tick()
+
+    def test_skip_presses_next_then_announces_new_song(self):
+        module = _make_module()
+        module.script_skipSong(None)
+        self.assertTrue(self.next_button.action_called)
+        self.assertTrue(any("skipping that one" in m and "Ashley" in m for m in _messages))
+        self.assertEqual(len(_timers), 1, "new song is announced after a short wait")
+        self.window.name = "Song B - Artist B"
+        _messages.clear()
+        _timers[0].func()
+        self.assertEqual(_messages, ["Ashley, now playing Song B by Artist B."])
+
+    def test_skip_falls_back_to_media_key(self):
+        self.window.children = []
+        _make_module().script_skipSong(None)
+        self.assertIn(
+            "mediaNextTrack", sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names
+        )
+
+    def test_skip_with_auto_play_on_does_not_announce_twice(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        _timers.clear()
+        _messages.clear()
+        module.script_skipSong(None)
+        self.assertEqual(len(_messages), 1)
+        self.assertEqual(_timers, [], "the watcher announces the new song, not the skip")
+
+    def test_toggle_auto_play_on_and_off(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        self.assertTrue(module._auto.enabled)
+        self.assertTrue(any("auto play next song is on" in m and "Ashley" in m for m in _messages))
+        self.assertEqual(len(_timers), 1)
+        _messages.clear()
+        module.script_toggleAutoPlay(None)
+        self.assertFalse(module._auto.enabled)
+        self.assertTrue(any("auto play next song is off" in m for m in _messages))
+        self.assertTrue(_timers[0].stopped, "turning it off must cancel the timer")
+
+    def test_watcher_presses_next_when_song_ends_and_music_stops(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        _messages.clear()
+        self._tick(module)  # playing, 3 seconds left
+        self.assertFalse(self.next_button.action_called)
+        self.transport.name = "Play"  # song ended, playback stopped
+        self.remaining.name = "-0:00"
+        self._tick(module)
+        self.assertFalse(self.next_button.action_called, "needs two stopped looks in a row")
+        self._tick(module)
+        self.assertTrue(self.next_button.action_called)
+        self.assertEqual(_messages, [], "pressing next is silent; the new song is announced")
+
+    def test_watcher_announces_new_song_once(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        _messages.clear()
+        self._tick(module)
+        self.window.name = "Song B - Artist B"
+        self._tick(module)
+        self._tick(module)
+        self.assertEqual(_messages, ["Ashley, now playing Song B by Artist B."])
+
+    def test_watcher_does_not_press_next_after_ashley_stops(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        self._tick(module)
+        module.script_stop(None)
+        self.transport.name = "Play"
+        self._tick(module)
+        self._tick(module)
+        self._tick(module)
+        self.assertFalse(self.next_button.action_called)
+
+    def test_watcher_does_not_press_next_on_pause_mid_song(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        self.remaining.name = "-2:10"
+        self._tick(module)
+        self.transport.name = "Play"
+        for _ in range(4):
+            self._tick(module)
+        self.assertFalse(self.next_button.action_called)
+
+    def test_watcher_says_so_when_time_left_is_not_readable(self):
+        module = _make_module()
+        self.window.children = [self.transport, self.next_button]
+        module.script_toggleAutoPlay(None)
+        _messages.clear()
+        for _ in range(6):
+            self._tick(module)
+        warnings = [m for m in _messages if "how much time is left" in m]
+        self.assertEqual(len(warnings), 1, "warn once, not every time")
+        self.transport.name = "Play"
+        for _ in range(4):
+            self._tick(module)
+        self.assertFalse(self.next_button.action_called)
+
+    def test_watcher_keeps_running_and_never_raises(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        sys.modules["api"]._foreground = None
+        before = len(_timers)
+        module._watch_tick()
+        self.assertEqual(len(_timers), before + 1, "next look is still scheduled")
+
+    def test_terminate_cancels_timer(self):
+        module = _make_module()
+        module.script_toggleAutoPlay(None)
+        module.terminate()
+        self.assertTrue(_timers[-1].stopped)
+        self.assertFalse(module._auto.enabled)
 
 
 if __name__ == "__main__":

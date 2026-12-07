@@ -297,7 +297,7 @@ py-compiles the Python, and zips `addon/` into
 - `voice.py` — Christina's Fish Audio voice (shared by both parts; build.py copies it into `addon/appModules/voice.py`)
 - `christina-greeting-sample.mp3` — hear-first sample of Christina (about 6 seconds); listen before turning her on
 - `addon/manifest.ini` — add-on name `appleMusicHelper`, version 1.0.0
-- `addon/appModules/AppleMusic.py` — NVDA AppModule, 18 scripts
+- `addon/appModules/applemusic.py` — NVDA AppModule, 22 scripts. The file name must be all lowercase: NVDA looks for `applemusic` when AppleMusic.exe is in front.
 - `addon/doc/en/readme.md` — NVDA-readable add-on readme
 - `main_wx.py` — wxPython companion app, 20 buttons
 - `build.py` — build script

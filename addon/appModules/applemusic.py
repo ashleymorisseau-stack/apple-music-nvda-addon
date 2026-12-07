@@ -69,28 +69,72 @@ def _load_voice_module():
 
 _voice = _load_voice_module()
 
+
+# Shared auto-play-next logic (autoplay.py, copied in by build.py).
+# If it is missing, the auto-play shortcut says so and nothing else
+# in the add-on is affected.
+def _load_autoplay_module():
+    try:
+        import autoplay as _autoplay_module
+        return _autoplay_module
+    except Exception:
+        pass
+    try:
+        import importlib.util
+        import os
+
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "autoplay.py"
+        )
+        spec = importlib.util.spec_from_file_location(
+            "apple_music_helper_autoplay", path
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+_autoplay = _load_autoplay_module()
+
+try:
+    import core as _core
+except Exception:
+    _core = None
+
 _MAX_DEPTH = 12
 _SEEK_SECONDS = 10
+_WATCH_INTERVAL_MS = 2000
+_SKIP_ANNOUNCE_DELAY_MS = 900
+
+# The playlist every playlist shortcut works on until Ashley chooses
+# another one with the Choose a playlist shortcut.
+DEFAULT_PLAYLIST = "Favorite Songs 2"
 
 SHORTCUTS_TEXT = (
     "Hi Ashley, here are your shortcuts. "
     "Library, NVDA plus Control plus L. "
     "Playlists, NVDA plus Control plus P. "
-    "Go to Favorite Songs 2, NVDA plus Control plus F. "
-    "Play Favorite Songs 2 from the start, NVDA plus Shift plus G. "
+    "Choose a playlist from a list, NVDA plus Control plus Shift plus P. "
+    "Go to your current playlist, Favorite Songs 2 until you choose another, NVDA plus Control plus F. "
+    "Play your current playlist from the start, NVDA plus Shift plus G. "
     "Search, NVDA plus Control plus S. "
     "List playlists, NVDA plus Control plus Shift plus L. "
     "What is playing, NVDA plus Control plus W. "
     "Play or Pause, NVDA plus Control plus Space. "
     "Stop, NVDA plus Control plus T. "
     "Next song, NVDA plus Control plus Right Arrow. "
+    "Skip this song and hear the next one, NVDA plus Control plus K. "
+    "Turn auto play next song on or off, NVDA plus Control plus Shift plus N. "
     "Previous song, NVDA plus Control plus Left Arrow. "
     "Fast forward 10 seconds, NVDA plus Control plus Shift plus Right Arrow. "
     "Rewind 10 seconds, NVDA plus Control plus Shift plus Left Arrow. "
-    "Add this song to Favorite Songs 2, NVDA plus Control plus A. "
+    "Add this song to your current playlist, NVDA plus Control plus A. "
     "Download this song, NVDA plus Control plus D. "
-    "Download Favorite Songs 2, NVDA plus Control plus Shift plus D. "
+    "Download your current playlist, NVDA plus Control plus Shift plus D. "
     "Hear these shortcuts, NVDA plus Control plus H. "
+    "Open the Apple Music Helper menu, NVDA plus Control plus Shift plus M. "
     "Voice, switch between Christina and NVDA text, NVDA plus Control plus Shift plus V. "
     "Sync Library help, NVDA plus Control plus Shift plus H."
 )
@@ -123,6 +167,144 @@ def _find_by_name(obj, wanted, depth=0):
         if found is not None:
             return found
     return None
+
+
+def _find_where(obj, predicate, depth=0):
+    """First object for which predicate(name) is true. Defensive, like _find_by_name."""
+    if obj is None or depth > _MAX_DEPTH:
+        return None
+    try:
+        name = getattr(obj, "name", None)
+        if isinstance(name, str) and predicate(name):
+            return obj
+        children = getattr(obj, "children", []) or []
+    except Exception:
+        return None
+    for child in children:
+        try:
+            found = _find_where(child, predicate, depth + 1)
+        except Exception:
+            continue
+        if found is not None:
+            return found
+    return None
+
+
+def _find_playlist(root, playlist):
+    """Find a playlist by name, preferring an exact match.
+
+    "Favorite Songs" is also a partial match for "Favorite Songs 2",
+    so look for the exact name first and only then fall back to a
+    partial match.
+    """
+    wanted = playlist.strip().lower()
+    exact = _find_where(root, lambda n: n.strip().lower() == wanted)
+    if exact is not None:
+        return exact
+    return _find_by_name(root, playlist)
+
+
+# The Apple Music Helper menu (NVDA+Control+Shift+M). Each item says
+# what it does and its own shortcut, and runs the same script as the
+# shortcut. {playlist} becomes the current playlist's name, and
+# {auto} becomes "on" or "off".
+MENU_ITEMS = [
+    ("Choose a playlist from a list", "NVDA+Control+Shift+P", "choosePlaylist"),
+    ("Go to {playlist}", "NVDA+Control+F", "goToFavoriteSongs2"),
+    ("Play {playlist} from the start", "NVDA+Shift+G", "playFavoriteSongs2FromStart"),
+    ("Say my playlists", "NVDA+Control+Shift+L", "listPlaylists"),
+    ("Go to Playlists in the sidebar", "NVDA+Control+P", "jumpToPlaylists"),
+    ("Go to Search", "NVDA+Control+S", "jumpToSearch"),
+    ("What is playing", "NVDA+Control+W", "announceNowPlaying"),
+    ("Play or Pause", "NVDA+Control+Space", "playPause"),
+    ("Stop", "NVDA+Control+T", "stop"),
+    ("Next song", "NVDA+Control+Right Arrow", "nextSong"),
+    ("Skip this song and hear the next one", "NVDA+Control+K", "skipSong"),
+    ("Auto play next song, now {auto}", "NVDA+Control+Shift+N", "toggleAutoPlay"),
+    ("Previous song", "NVDA+Control+Left Arrow", "previousSong"),
+    ("Fast forward 10 seconds", "NVDA+Control+Shift+Right Arrow", "fastForward"),
+    ("Rewind 10 seconds", "NVDA+Control+Shift+Left Arrow", "rewind"),
+    ("Add this song to {playlist}", "NVDA+Control+A", "addFocusedSongToFavoriteSongs2"),
+    ("Download this song", "NVDA+Control+D", "downloadFocusedSong"),
+    ("Download {playlist}", "NVDA+Control+Shift+D", "downloadFavoriteSongs2"),
+    ("Voice: switch between Christina and NVDA text", "NVDA+Control+Shift+V", "toggleVoice"),
+    ("Sync Library help", "NVDA+Control+Shift+H", "syncLibraryHint"),
+    ("Hear all shortcuts", "NVDA+Control+H", "showShortcuts"),
+]
+
+# Wait this long after the menu closes before running the command,
+# so Apple Music is back in front and its focused song is focused again.
+_MENU_RUN_DELAY_MS = 300
+
+
+def _show_menu(title, labels, on_choice):
+    """Pop up an NVDA-accessible menu. Calls on_choice(index) if Ashley picks an item.
+
+    Returns True if the menu was shown. Never raises. Escape closes it
+    and nothing runs.
+    """
+    try:
+        import gui
+        import wx
+    except Exception:
+        return False
+
+    def show():
+        try:
+            menu = wx.Menu()
+            ids = []
+            for label in labels:
+                item = menu.Append(wx.ID_ANY, label)
+                ids.append(item.GetId())
+            gui.mainFrame.prePopup()
+            try:
+                chosen = gui.mainFrame.GetPopupMenuSelectionFromUser(menu)
+            finally:
+                gui.mainFrame.postPopup()
+                menu.Destroy()
+            if chosen in ids:
+                on_choice(ids.index(chosen))
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't open the Apple Music Helper menu.")
+
+    try:
+        wx.CallAfter(show)
+        return True
+    except Exception:
+        return False
+
+
+def _choose_from_list(title, names, on_choice):
+    """Show an NVDA-accessible list (a real list box with OK and Cancel).
+
+    Calls on_choice(name) if Ashley picks one. Returns True if the
+    list was shown. Never raises.
+    """
+    try:
+        import gui
+        import wx
+    except Exception:
+        return False
+
+    def show():
+        try:
+            gui.mainFrame.prePopup()
+            dialog = wx.SingleChoiceDialog(gui.mainFrame, title, title, names)
+            try:
+                dialog.SetSelection(0)
+                if dialog.ShowModal() == wx.ID_OK:
+                    on_choice(dialog.GetStringSelection())
+            finally:
+                dialog.Destroy()
+                gui.mainFrame.postPopup()
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't show the playlist list.")
+
+    try:
+        wx.CallAfter(show)
+        return True
+    except Exception:
+        return False
 
 
 def _speak(text):
@@ -245,8 +427,23 @@ class AppModule(appModuleHandler.AppModule):
     def __init__(self, *args, **kwargs):
         self._download_fav2_armed = False
         self._greeted = False
+        # The playlist the "current playlist" shortcuts work on.
+        self._playlist = DEFAULT_PLAYLIST
+        self._auto = _autoplay.AutoAdvance() if _autoplay is not None else None
+        self._watch_timer = None
+        # Cached player controls, so the watcher does not walk the whole
+        # Apple Music window every couple of seconds.
+        self._cached_transport = None
+        self._cached_remaining = None
         try:
             super().__init__(*args, **kwargs)
+        except Exception:
+            pass
+
+    def terminate(self):
+        self._stop_watching()
+        try:
+            super().terminate()
         except Exception:
             pass
 
@@ -283,6 +480,151 @@ class AppModule(appModuleHandler.AppModule):
             _fix_label(obj)
         except Exception:
             pass
+
+    # -- playlists, player state, auto play ------------------------------
+    def _playlist_names(self, root):
+        """Names in the Playlists sidebar, current playlist first."""
+        sidebar = _find_by_name(root, "playlists")
+        start = sidebar if sidebar is not None else root
+        names = []
+        try:
+            children = getattr(start, "children", []) or []
+        except Exception:
+            children = []
+        for child in children:
+            try:
+                name = getattr(child, "name", None)
+            except Exception:
+                continue
+            if isinstance(name, str) and name.strip() and name.strip().lower() != "playlists":
+                if name.strip() not in names:
+                    names.append(name.strip())
+        names.sort(key=lambda n: 0 if n.lower() == self._playlist.lower() else 1)
+        return names
+
+    def _read_play_state(self, root):
+        """Return (playing, remaining_seconds). Either may be None if not shown.
+
+        playing is True when Apple Music's transport button is named
+        Pause, False when it is named Play. Remaining seconds come from
+        the "-m:ss" time-left text. Controls found once are remembered
+        and only re-read, so a quiet poll does not walk the whole window.
+        """
+        parse = _autoplay.parse_remaining_seconds if _autoplay is not None else (lambda t: None)
+
+        def transport_state(obj):
+            name = (getattr(obj, "name", "") or "").strip().lower()
+            if name == "pause":
+                return True
+            if name == "play":
+                return False
+            return None
+
+        playing = None
+        if self._cached_transport is not None:
+            try:
+                playing = transport_state(self._cached_transport)
+            except Exception:
+                playing = None
+        if playing is None:
+            found = _find_where(root, lambda n: n.strip().lower() in ("pause", "play"))
+            self._cached_transport = found
+            if found is not None:
+                try:
+                    playing = transport_state(found)
+                except Exception:
+                    playing = None
+
+        remaining = None
+        if self._cached_remaining is not None:
+            try:
+                remaining = parse(getattr(self._cached_remaining, "name", None))
+            except Exception:
+                remaining = None
+        if remaining is None:
+            found = _find_where(root, lambda n: parse(n) is not None)
+            self._cached_remaining = found
+            if found is not None:
+                try:
+                    remaining = parse(getattr(found, "name", None))
+                except Exception:
+                    remaining = None
+        return playing, remaining
+
+    def _current_title(self, root):
+        try:
+            title = getattr(root, "name", "") or ""
+        except Exception:
+            title = ""
+        if title and "apple music" not in title.lower():
+            return title.strip()
+        for label in ("now playing", "now playing bar", "playback"):
+            found = _find_by_name(root, label)
+            if found is not None:
+                name = getattr(found, "name", "") or ""
+                if name.strip():
+                    return name.strip()
+        return ""
+
+    def _press_next_quietly(self):
+        """Press Next without speaking. Used by skip and the watcher."""
+        root = self._search_root()
+        found = _find_where(root, lambda n: n.strip().lower() == "next")
+        if found is not None and _activate(found):
+            return True
+        return _press_key("mediaNextTrack")
+
+    def _start_watching(self):
+        if self._auto is None or _core is None:
+            return False
+        self._auto.enable()
+        self._schedule_watch()
+        return True
+
+    def _stop_watching(self):
+        if self._auto is not None:
+            self._auto.disable()
+        timer = self._watch_timer
+        self._watch_timer = None
+        if timer is not None:
+            try:
+                timer.Stop()
+            except Exception:
+                pass
+
+    def _schedule_watch(self):
+        if self._auto is None or not self._auto.enabled or _core is None:
+            return
+        try:
+            self._watch_timer = _core.callLater(_WATCH_INTERVAL_MS, self._watch_tick)
+        except Exception:
+            self._watch_timer = None
+
+    def _watch_tick(self):
+        """One look at Apple Music for the auto play watcher. Never raises."""
+        self._watch_timer = None
+        try:
+            if self._auto is None or not self._auto.enabled:
+                return
+            root = self._search_root()
+            playing, remaining = self._read_play_state(root)
+            title = self._current_title(root)
+            for action in self._auto.update(title, playing, remaining):
+                if action[0] == "announce":
+                    _speak("Ashley, now playing " + _format_song(action[1]) + ".")
+                elif action[0] == "next":
+                    self._press_next_quietly()
+                elif action[0] == "warn_unreadable":
+                    _speak(
+                        "Ashley, I can't see how much time is left in the song, so I "
+                        "can't tell when a song ends from when you pause it. "
+                        "I won't press next by myself. Apple Music still moves on "
+                        "to the next song in a playlist on its own."
+                    )
+        except Exception:
+            pass
+        finally:
+            self._schedule_watch()
 
     # -- helpers ---------------------------------------------------------
     def _read_position(self, slider):
@@ -434,87 +776,98 @@ class AppModule(appModuleHandler.AppModule):
             _speak("Ashley, I'm sorry, I couldn't find Playlists in the sidebar.")
 
     @script(
-        description="List the playlists found in the sidebar, saying Favorite Songs 2 first if it is there.",
+        description="List the playlists found in the sidebar, saying your current playlist first.",
         category="Apple Music Helper",
         gesture="kb:NVDA+control+shift+l",
     )
     def script_listPlaylists(self, gesture):
         try:
-            root = self._search_root()
-            sidebar = _find_by_name(root, "playlists")
-            start = sidebar if sidebar is not None else root
-            names = []
-            try:
-                children = getattr(start, "children", []) or []
-            except Exception:
-                children = []
-            for child in children:
-                try:
-                    name = getattr(child, "name", None)
-                except Exception:
-                    continue
-                if isinstance(name, str) and name.strip() and name.strip().lower() != "playlists":
-                    names.append(name.strip())
+            names = self._playlist_names(self._search_root())
             if not names:
                 _speak("Ashley, I couldn't find any playlists. Can you check that Sync Library is turned on?")
                 return
-            ordered = []
-            for name in names:
-                if name.lower() == "favorite songs 2":
-                    ordered.insert(0, name)
-                else:
-                    ordered.append(name)
-            _speak("Ashley, here are your playlists: " + ", ".join(ordered) + ".")
+            _speak("Ashley, here are your playlists: " + ", ".join(names) + ".")
         except Exception:
             _speak("Ashley, I'm sorry, I couldn't list your playlists.")
 
     @script(
-        description="Go to the Favorite Songs 2 playlist.",
+        description="Choose a playlist from a list. It becomes your current playlist and opens.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+control+shift+p",
+    )
+    def script_choosePlaylist(self, gesture):
+        try:
+            names = self._playlist_names(self._search_root())
+            if not names:
+                _speak("Ashley, I couldn't find any playlists. Can you check that Sync Library is turned on?")
+                return
+            shown = _choose_from_list("Choose a playlist", names, self._playlist_chosen)
+            if not shown:
+                _speak("Ashley, I'm sorry, I couldn't show the list of playlists.")
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't show the list of playlists.")
+
+    def _playlist_chosen(self, name):
+        """Called when Ashley picks a playlist from the list."""
+        if not isinstance(name, str) or not name.strip():
+            return
+        self._playlist = name.strip()
+        self.script_goToFavoriteSongs2(None)
+
+    @script(
+        description="Go to your current playlist. It is Favorite Songs 2 until you choose another.",
         category="Apple Music Helper",
         gesture="kb:NVDA+control+f",
     )
     def script_goToFavoriteSongs2(self, gesture):
+        playlist = self._playlist
         try:
             root = self._search_root()
-            found = _find_by_name(root, "favorite songs 2")
+            found = _find_playlist(root, playlist)
             if found is None:
-                _speak("Ashley, I'm sorry, I couldn't find Favorite Songs 2. Can you check that Sync Library is turned on?")
+                _speak(f"Ashley, I'm sorry, I couldn't find {playlist}. Can you check that Sync Library is turned on?")
                 return
             if _activate(found):
-                _speak("Got it, Ashley, opening Favorite Songs 2 for you.")
+                _speak(f"Got it, Ashley, opening {playlist} for you.")
             else:
                 try:
                     found.setFocus()
-                    _speak("Got it, Ashley, opening Favorite Songs 2 for you.")
+                    _speak(f"Got it, Ashley, opening {playlist} for you.")
                 except Exception:
-                    _speak("Ashley, I found Favorite Songs 2, but I couldn't open it for you.")
+                    _speak(f"Ashley, I found {playlist}, but I couldn't open it for you.")
         except Exception:
-            _speak("Ashley, I'm sorry, I couldn't find Favorite Songs 2.")
+            _speak(f"Ashley, I'm sorry, I couldn't find {playlist}.")
 
     @script(
-        description="Go to Favorite Songs 2 and play it from the beginning.",
+        description="Go to your current playlist and play it from the beginning.",
         category="Apple Music Helper",
         gesture="kb:NVDA+shift+g",
     )
     def script_playFavoriteSongs2FromStart(self, gesture):
+        playlist = self._playlist
         try:
             root = self._search_root()
-            found = _find_by_name(root, "favorite songs 2")
+            found = _find_playlist(root, playlist)
             if found is None:
-                _speak("Ashley, I'm sorry, I couldn't find Favorite Songs 2. Can you check that Sync Library is turned on?")
+                _speak(f"Ashley, I'm sorry, I couldn't find {playlist}. Can you check that Sync Library is turned on?")
                 return
             _activate(found)
             root = self._search_root()
-            play = _find_by_name(root, "play")
+            # Exact "Play" (or "Play <something>"), not a partial match:
+            # "play" is also inside "Playlists" and "Now Playing".
+            play = _find_where(
+                root,
+                lambda n: n.strip().lower() == "play" or n.strip().lower().startswith("play "),
+            )
             if play is not None and _activate(play):
-                _speak("Got it, playing Favorite Songs 2 from the beginning for you, Ashley.")
+                _speak(f"Got it, playing {playlist} from the beginning for you, Ashley.")
                 return
             _speak(
-                "Ashley, I opened Favorite Songs 2, but I couldn't find its Play button. "
+                f"Ashley, I opened {playlist}, but I couldn't find its Play button. "
                 "Press Enter on the first song to play from the beginning."
             )
         except Exception:
-            _speak("Ashley, I'm sorry, I couldn't play Favorite Songs 2 from the beginning.")
+            _speak(f"Ashley, I'm sorry, I couldn't play {playlist} from the beginning.")
 
     @script(
         description="Play or pause. Plays the focused song, or toggles playback.",
@@ -523,6 +876,7 @@ class AppModule(appModuleHandler.AppModule):
     )
     def script_playPause(self, gesture):
         try:
+            self._note_pause_if_playing()
             focused = self._focused()
             if focused is not None:
                 name = getattr(focused, "name", "") or ""
@@ -534,12 +888,25 @@ class AppModule(appModuleHandler.AppModule):
         except Exception:
             _speak("Ashley, I'm sorry, I couldn't play or pause that for you.")
 
+    def _note_pause_if_playing(self):
+        """If music is playing now, this press is Ashley pausing it on purpose."""
+        if self._auto is None or not self._auto.enabled:
+            return
+        try:
+            playing, _remaining = self._read_play_state(self._search_root())
+        except Exception:
+            return
+        if playing is True:
+            self._auto.note_user_stop()
+
     @script(
         description="Stop playback.",
         category="Apple Music Helper",
         gesture="kb:NVDA+control+t",
     )
     def script_stop(self, gesture):
+        if self._auto is not None:
+            self._auto.note_user_stop()
         self._transport("stop", "mediaStop", "Okay Ashley, I've stopped that for you.")
 
     @script(
@@ -549,6 +916,64 @@ class AppModule(appModuleHandler.AppModule):
     )
     def script_nextSong(self, gesture):
         self._transport("next", "mediaNextTrack", "Okay Ashley, here's the next song.")
+
+    @script(
+        description="Skip the song that is playing and hear what comes next.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+control+k",
+    )
+    def script_skipSong(self, gesture):
+        try:
+            if not self._press_next_quietly():
+                _speak("Ashley, I'm sorry, I couldn't skip that song. Try it in Apple Music.")
+                return
+            # Skipping is Ashley's choice, not a song ending. The flag
+            # clears itself the next time music is seen playing.
+            if self._auto is not None:
+                self._auto.note_user_stop()
+            if self._auto is not None and self._auto.enabled:
+                # The auto play watcher says what comes next, so say
+                # only that the skip happened and do not repeat it.
+                _speak("Okay Ashley, skipping that one.")
+                return
+            _speak("Okay Ashley, skipping that one.")
+            if _core is not None:
+                _core.callLater(_SKIP_ANNOUNCE_DELAY_MS, self._announce_after_skip)
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't skip that song.")
+
+    def _announce_after_skip(self):
+        try:
+            title = self._current_title(self._search_root())
+            if title:
+                _speak("Ashley, now playing " + _format_song(title) + ".")
+        except Exception:
+            pass
+
+    @script(
+        description="Turn auto play next song on or off. When on, it announces each new song and presses next if a song ends and playback stops.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+control+shift+n",
+    )
+    def script_toggleAutoPlay(self, gesture):
+        try:
+            if self._auto is None:
+                _speak("Ashley, I'm sorry, auto play isn't available in this add-on right now.")
+                return
+            if self._auto.enabled:
+                self._stop_watching()
+                _speak("Okay Ashley, auto play next song is off.")
+                return
+            if self._start_watching():
+                _speak(
+                    "Okay Ashley, auto play next song is on. I'll tell you each new song, "
+                    "and if a song ends and the music stops, I'll play the next one. "
+                    "Press Control plus K to skip a song you don't like."
+                )
+            else:
+                _speak("Ashley, I'm sorry, I couldn't turn auto play on.")
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't turn auto play on.")
 
     @script(
         description="Previous song.",
@@ -575,11 +1000,12 @@ class AppModule(appModuleHandler.AppModule):
         self._seek(-_SEEK_SECONDS, "Rewind")
 
     @script(
-        description="Add the focused or playing song to Favorite Songs 2.",
+        description="Add the focused or playing song to your current playlist.",
         category="Apple Music Helper",
         gesture="kb:NVDA+control+a",
     )
     def script_addFocusedSongToFavoriteSongs2(self, gesture):
+        playlist = self._playlist
         try:
             song = self._focused_song_name()
             if not song:
@@ -589,9 +1015,9 @@ class AppModule(appModuleHandler.AppModule):
             focused = self._focused()
             if focused is None or not _open_context_menu(focused):
                 _speak(
-                    f"Ashley, I'm sorry, I couldn't add {pretty} to Favorite Songs 2. "
+                    f"Ashley, I'm sorry, I couldn't add {pretty} to {playlist}. "
                     "Press the Applications key on the song, choose Add to Playlist, "
-                    "then Favorite Songs 2."
+                    f"then {playlist}."
                 )
                 return
             root = self._search_root()
@@ -599,16 +1025,16 @@ class AppModule(appModuleHandler.AppModule):
             if add is not None:
                 _activate(add)
                 root = self._search_root()
-                fav = _find_by_name(root, "favorite songs 2")
+                fav = _find_playlist(root, playlist)
                 if fav is not None and _activate(fav):
-                    _speak(f"Got it, Ashley, I've added {pretty} to Favorite Songs 2 for you.")
+                    _speak(f"Got it, Ashley, I've added {pretty} to {playlist} for you.")
                     return
             _speak(
                 "Ashley, the menu is open. Choose Add to Playlist, "
-                "then Favorite Songs 2 to add " + pretty + "."
+                f"then {playlist} to add " + pretty + "."
             )
         except Exception:
-            _speak("Ashley, I'm sorry, I couldn't add this song to Favorite Songs 2.")
+            _speak(f"Ashley, I'm sorry, I couldn't add this song to {playlist}.")
 
     @script(
         description="Download the focused or playing song for offline listening in Apple Music.",
@@ -646,18 +1072,19 @@ class AppModule(appModuleHandler.AppModule):
             _speak("Ashley, I'm sorry, that download didn't work. Want me to try it again?")
 
     @script(
-        description="Download Favorite Songs 2, the whole playlist, for offline listening. One press starts it.",
+        description="Download your current playlist, the whole thing, for offline listening. One press starts it.",
         category="Apple Music Helper",
         gesture="kb:NVDA+control+shift+d",
     )
     def script_downloadFavoriteSongs2(self, gesture):
+        playlist = self._playlist
         try:
             # One press starts it: Ashley already chose the whole thing.
             # Announce the total first if Apple Music shows it.
             root = self._search_root()
-            found = _find_by_name(root, "favorite songs 2")
+            found = _find_playlist(root, playlist)
             if found is None:
-                _speak("Ashley, I'm sorry, I couldn't find Favorite Songs 2. Can you check that Sync Library is turned on?")
+                _speak(f"Ashley, I'm sorry, I couldn't find {playlist}. Can you check that Sync Library is turned on?")
                 return
             try:
                 children = getattr(found, "children", []) or []
@@ -666,12 +1093,12 @@ class AppModule(appModuleHandler.AppModule):
                 count = 0
             if count:
                 _speak(
-                    f"Okay Ashley, I'm downloading Favorite Songs 2 for you — "
+                    f"Okay Ashley, I'm downloading {playlist} for you — "
                     f"that's the whole playlist, {count} songs. {DOWNLOAD_NOTE}"
                 )
             else:
                 _speak(
-                    "Okay Ashley, I'm downloading Favorite Songs 2 for you — "
+                    f"Okay Ashley, I'm downloading {playlist} for you — "
                     f"that's the whole playlist. Apple Music isn't showing me how many songs are in it right now. {DOWNLOAD_NOTE}"
                 )
             _beep(None)
@@ -679,21 +1106,21 @@ class AppModule(appModuleHandler.AppModule):
             root = self._search_root()
             download = _find_by_name(root, "download")
             if download is not None and _activate(download):
-                _speak("Ashley, all done — I've finished downloading Favorite Songs 2 for you.")
+                _speak(f"Ashley, all done — I've finished downloading {playlist} for you.")
                 return
             # Progress is not reliably exposed via UIA, so say so plainly.
             progress = _find_by_name(root, "downloading")
             if progress is not None:
                 name = getattr(progress, "name", "") or ""
-                _speak(f"Ashley, we're downloading Favorite Songs 2, and Apple Music says {name}.")
+                _speak(f"Ashley, we're downloading {playlist}, and Apple Music says {name}.")
                 _beep(0.5)
                 return
             _speak(
-                "Ashley, I'm downloading Favorite Songs 2 for you, and Apple Music "
+                f"Ashley, I'm downloading {playlist} for you, and Apple Music "
                 "isn't showing me the progress right now, so I'll just let it get on with it."
             )
         except Exception:
-            _speak("Ashley, I'm sorry, the download failed — Favorite Songs 2 didn't download. Want me to try it again?")
+            _speak(f"Ashley, I'm sorry, the download failed — {playlist} didn't download. Want me to try it again?")
 
     @script(
         description="Hear the full Apple Music Helper shortcut list.",
@@ -702,6 +1129,43 @@ class AppModule(appModuleHandler.AppModule):
     )
     def script_showShortcuts(self, gesture):
         _speak(SHORTCUTS_TEXT)
+
+    # -- the Apple Music Helper menu -------------------------------------
+    def _menu_labels(self):
+        auto = "on" if (self._auto is not None and self._auto.enabled) else "off"
+        labels = []
+        for text, shortcut, _name in MENU_ITEMS:
+            labels.append(
+                text.format(playlist=self._playlist, auto=auto) + " (" + shortcut + ")"
+            )
+        return labels
+
+    def _run_menu_item(self, index):
+        """Run the command Ashley picked, once Apple Music is back in front."""
+        try:
+            func = getattr(self, "script_" + MENU_ITEMS[index][2])
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't run that one for you.")
+            return
+        if _core is not None:
+            try:
+                _core.callLater(_MENU_RUN_DELAY_MS, lambda: func(None))
+                return
+            except Exception:
+                pass
+        func(None)
+
+    @script(
+        description="Open the Apple Music Helper menu, with every command and its shortcut.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+control+shift+m",
+    )
+    def script_showMenu(self, gesture):
+        try:
+            if not _show_menu("Apple Music Helper", self._menu_labels(), self._run_menu_item):
+                _speak("Ashley, I'm sorry, I couldn't open the Apple Music Helper menu.")
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't open the Apple Music Helper menu.")
 
     @script(
         description="Switch between Christina's Fish Audio voice and NVDA text only.",

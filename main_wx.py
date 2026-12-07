@@ -63,7 +63,22 @@ try:
 except Exception:  # voice.py missing: log text still works
     _voice_module = None
 
+# Shared auto-play-next logic (autoplay.py, also copied into the
+# add-on by build.py). If it is missing, the auto play button says so.
+try:
+    import autoplay as _autoplay_module
+except Exception:
+    _autoplay_module = None
+
 APP_TITLE = "Apple Music Helper"
+
+# The playlist the playlist buttons work on until Ashley chooses
+# another one from the list of her playlists.
+DEFAULT_PLAYLIST = "Favorite Songs 2"
+
+# How often auto play looks at Apple Music, in milliseconds.
+AUTO_PLAY_INTERVAL_MS = 2000
+SKIP_ANNOUNCE_DELAY_MS = 900
 
 # Single, consistent shortcut list. The same letter means the same
 # job in this app and in the NVDA add-on. See SHORTCUTS_TEXT and
@@ -72,20 +87,24 @@ SHORTCUTS_TEXT = (
     "Hi Ashley, here are your shortcuts. "
     "Library, Alt plus L. "
     "Playlists, Alt plus P. "
-    "Go to Favorite Songs 2, Alt plus F. "
-    "Play Favorite Songs 2 from the start, Alt plus G. "
+    "List my playlists, Alt plus M. "
+    "Choose the playlist selected in the list, Alt plus C. "
+    "Go to your current playlist, Favorite Songs 2 until you choose another, Alt plus F. "
+    "Play your current playlist from the start, Alt plus G. "
     "Search, Alt plus S. "
     "Search for a song to add, Alt plus E. "
-    "Add this song to Favorite Songs 2, Alt plus A. "
+    "Add this song to your current playlist, Alt plus A. "
     "What is playing, Alt plus W. "
     "Play or Pause, Alt plus Space. "
     "Stop, Alt plus T. "
     "Next song, Alt plus N, or Control plus Right Arrow. "
+    "Skip this song and hear the next one, Alt plus K. "
+    "Turn auto play next song on or off, Alt plus U. "
     "Previous song, Alt plus B, or Control plus Left Arrow. "
     "Fast forward 10 seconds, Alt plus Right Arrow, or Control plus Shift plus Right Arrow. "
     "Rewind 10 seconds, Alt plus Left Arrow, or Control plus Shift plus Left Arrow. "
     "Download this song, Alt plus D. "
-    "Download Favorite Songs 2, Alt plus Shift plus D. "
+    "Download your current playlist, Alt plus Shift plus D. "
     "Hear these shortcuts, Alt plus H. "
     "Voice, switch between Christina and NVDA text, Alt plus V. "
     "Quit, Alt plus Q. "
@@ -97,32 +116,57 @@ DOWNLOAD_NOTE = (
     "listening, they are not MP3 files you can copy elsewhere."
 )
 
+
+def _button(key, template, shortcut):
+    """One button. `template` may use {playlist} and {auto}; "label" is
+    the text for the default playlist with auto play off."""
+    return {
+        "key": key,
+        "template": template,
+        "label": template.format(playlist=DEFAULT_PLAYLIST, auto="off"),
+        "shortcut": shortcut,
+    }
+
+
 # Button list in Tab order. Every label says exactly what the button
 # does, including its shortcut. This is the single source of truth
-# for the GUI and the tests.
+# for the GUI and the tests. The keys favorites2, play_favorites2_start
+# and download_favorites2 keep their old names, but they work on the
+# current playlist, and their labels show its name.
 BUTTONS = [
-    {"key": "library", "label": "Go to Library (Alt+L)", "shortcut": "Alt+L"},
-    {"key": "playlists", "label": "Go to Playlists (Alt+P)", "shortcut": "Alt+P"},
-    {"key": "favorites2", "label": "Go to Favorite Songs 2 (Alt+F)", "shortcut": "Alt+F"},
-    {"key": "play_favorites2_start", "label": "Play Favorite Songs 2 from the Start (Alt+G)", "shortcut": "Alt+G"},
-    {"key": "search", "label": "Go to Search (Alt+S)", "shortcut": "Alt+S"},
-    {"key": "search_song", "label": "Search for song (Alt+E)", "shortcut": "Alt+E"},
-    {"key": "add_song", "label": "Add this song to Favorite Songs 2 (Alt+A)", "shortcut": "Alt+A"},
-    {"key": "play_pause", "label": "Play / Pause (Alt+Space)", "shortcut": "Alt+Space"},
-    {"key": "stop", "label": "Stop (Alt+T)", "shortcut": "Alt+T"},
-    {"key": "next", "label": "Next Song (Alt+N)", "shortcut": "Alt+N"},
-    {"key": "previous", "label": "Previous Song (Alt+B)", "shortcut": "Alt+B"},
-    {"key": "fast_forward", "label": "Fast Forward 10 Seconds (Alt+Right)", "shortcut": "Alt+Right"},
-    {"key": "rewind", "label": "Rewind 10 Seconds (Alt+Left)", "shortcut": "Alt+Left"},
-    {"key": "now_playing", "label": "What's Playing (Alt+W)", "shortcut": "Alt+W"},
-    {"key": "download_song", "label": "Download this song (Alt+D)", "shortcut": "Alt+D"},
-    {"key": "download_favorites2", "label": "Download Favorite Songs 2 (Alt+Shift+D)", "shortcut": "Alt+Shift+D"},
-    {"key": "shortcuts", "label": "Shortcuts (Alt+H)", "shortcut": "Alt+H"},
-    {"key": "voice", "label": "Voice: switch between Christina and NVDA text (Alt+V)", "shortcut": "Alt+V"},
-    {"key": "quit", "label": "Quit (Alt+Q)", "shortcut": "Alt+Q"},
-    {"key": "open", "label": "Open Apple Music (Alt+O)", "shortcut": "Alt+O"},
+    _button("library", "Go to Library (Alt+L)", "Alt+L"),
+    _button("playlists", "Go to Playlists (Alt+P)", "Alt+P"),
+    _button("list_playlists", "List my playlists (Alt+M)", "Alt+M"),
+    _button("choose_playlist", "Choose the selected playlist (Alt+C)", "Alt+C"),
+    _button("favorites2", "Go to {playlist} (Alt+F)", "Alt+F"),
+    _button("play_favorites2_start", "Play {playlist} from the Start (Alt+G)", "Alt+G"),
+    _button("search", "Go to Search (Alt+S)", "Alt+S"),
+    _button("search_song", "Search for song (Alt+E)", "Alt+E"),
+    _button("add_song", "Add this song to {playlist} (Alt+A)", "Alt+A"),
+    _button("play_pause", "Play / Pause (Alt+Space)", "Alt+Space"),
+    _button("stop", "Stop (Alt+T)", "Alt+T"),
+    _button("next", "Next Song (Alt+N)", "Alt+N"),
+    _button("skip", "Skip this song and hear the next one (Alt+K)", "Alt+K"),
+    _button("auto_play", "Auto play next song, currently {auto} (Alt+U)", "Alt+U"),
+    _button("previous", "Previous Song (Alt+B)", "Alt+B"),
+    _button("fast_forward", "Fast Forward 10 Seconds (Alt+Right)", "Alt+Right"),
+    _button("rewind", "Rewind 10 Seconds (Alt+Left)", "Alt+Left"),
+    _button("now_playing", "What's Playing (Alt+W)", "Alt+W"),
+    _button("download_song", "Download this song (Alt+D)", "Alt+D"),
+    _button("download_favorites2", "Download {playlist} (Alt+Shift+D)", "Alt+Shift+D"),
+    _button("shortcuts", "Shortcuts (Alt+H)", "Alt+H"),
+    _button("voice", "Voice: switch between Christina and NVDA text (Alt+V)", "Alt+V"),
+    _button("quit", "Quit (Alt+Q)", "Alt+Q"),
+    _button("open", "Open Apple Music (Alt+O)", "Alt+O"),
 ]
 _BUTTONS_BY_KEY = {b["key"]: b for b in BUTTONS}
+
+
+def button_label(key, playlist=DEFAULT_PLAYLIST, auto_on=False):
+    """The spoken label for a button, for the current playlist and auto play state."""
+    return _BUTTONS_BY_KEY[key]["template"].format(
+        playlist=playlist, auto="on" if auto_on else "off"
+    )
 
 # Media-key virtual-key codes (standard Windows media keys).
 VK_MEDIA_PLAY_PAUSE = 0xB3
@@ -153,6 +197,10 @@ class WindowsBackend:
     """Real Windows actions. On non-Windows this class is never used."""
 
     PROCESS_NAME = "AppleMusic.exe"
+
+    def __init__(self):
+        self._cached_button = None
+        self._cached_remaining = None
 
     def is_running(self):
         if sys.platform != "win32":
@@ -205,20 +253,30 @@ class WindowsBackend:
             return None, None
 
     def find_and_activate(self, wanted):
+        """Activate the control named `wanted`. An exact name wins over
+        a partial one, so "Favorite Songs" cannot grab "Favorite Songs 2"."""
         if sys.platform != "win32":
             return False
         uia, root = self._uia_root()
         if uia is None:
             return False
-        return self._walk_and_activate(uia, root, wanted, depth=0)
+        w = wanted.strip().lower()
+        if self._walk_activate_where(uia, root, lambda n: n.strip().lower() == w, 0):
+            return True
+        return self._walk_activate_where(uia, root, lambda n: w in n.lower(), 0)
 
     def _walk_and_activate(self, uia, element, wanted, depth):
+        return self._walk_activate_where(
+            uia, element, lambda n: wanted.lower() in n.lower(), depth
+        )
+
+    def _walk_activate_where(self, uia, element, predicate, depth):
         if element is None or depth > 12:
             return False
         try:
             from comtypes.gen import UIAutomationClient as UIA
             name = element.CurrentName or ""
-            if wanted.lower() in name.lower():
+            if name and predicate(name):
                 try:
                     element.SetFocus()
                 except Exception:
@@ -234,7 +292,7 @@ class WindowsBackend:
             walker = uia.ControlViewWalker
             child = walker.GetFirstChildElement(element)
             while child is not None:
-                if self._walk_and_activate(uia, child, wanted, depth + 1):
+                if self._walk_activate_where(uia, child, predicate, depth + 1):
                     return True
                 child = walker.GetNextSiblingElement(child)
         except Exception:
@@ -243,24 +301,33 @@ class WindowsBackend:
 
     def _find_element(self, wanted):
         """Return the first UIA element whose name contains wanted, or None."""
+        return self._find_element_where(lambda n: wanted.lower() in n.lower())
+
+    def _find_element_where(self, predicate):
+        """Return the first UIA element whose name satisfies predicate, or None."""
         if sys.platform != "win32":
             return None
         uia, root = self._uia_root()
         if uia is None:
             return None
-        return self._walk_find(uia, root, wanted, depth=0)
+        return self._walk_find_where(uia, root, predicate, depth=0)
 
     def _walk_find(self, uia, element, wanted, depth):
+        return self._walk_find_where(
+            uia, element, lambda n: wanted.lower() in n.lower(), depth
+        )
+
+    def _walk_find_where(self, uia, element, predicate, depth):
         if element is None or depth > 12:
             return None
         try:
             name = element.CurrentName or ""
-            if wanted.lower() in name.lower():
+            if name and predicate(name):
                 return element
             walker = uia.ControlViewWalker
             child = walker.GetFirstChildElement(element)
             while child is not None:
-                found = self._walk_find(uia, child, wanted, depth + 1)
+                found = self._walk_find_where(uia, child, predicate, depth + 1)
                 if found is not None:
                     return found
                 child = walker.GetNextSiblingElement(child)
@@ -308,7 +375,84 @@ class WindowsBackend:
     def play_from_start(self, playlist_name):
         if not self.find_and_activate(playlist_name):
             return False
-        return self.find_and_activate("Play")
+        # Exact "Play" (or "Play <something>"), not a partial match:
+        # "play" is also inside "Playlists" and "Now Playing".
+        uia, root = self._uia_root()
+        if uia is None:
+            return False
+        return self._walk_activate_where(
+            uia, root,
+            lambda n: n.strip().lower() == "play" or n.strip().lower().startswith("play "),
+            0,
+        )
+
+    def list_playlists(self):
+        """Return the playlist names shown under Playlists in the sidebar.
+
+        Best effort via UIA. Returns [] if they are not exposed.
+        """
+        if sys.platform != "win32":
+            return []
+        uia, root = self._uia_root()
+        if uia is None:
+            return []
+        sidebar = self._walk_find_where(
+            uia, root, lambda n: n.strip().lower() == "playlists", 0
+        )
+        if sidebar is None:
+            return []
+        names = []
+        try:
+            walker = uia.ControlViewWalker
+            child = walker.GetFirstChildElement(sidebar)
+            while child is not None:
+                name = (child.CurrentName or "").strip()
+                if name and name.lower() != "playlists" and name not in names:
+                    names.append(name)
+                child = walker.GetNextSiblingElement(child)
+        except Exception:
+            pass
+        return names
+
+    def get_play_state(self):
+        """Return (playing, remaining_seconds). Either is None if Apple Music does not show it.
+
+        playing is True when the transport button is named Pause, False
+        when it is named Play. remaining_seconds comes from the "-m:ss"
+        time-left text. Nothing is guessed.
+        """
+        parse = (
+            _autoplay_module.parse_remaining_seconds
+            if _autoplay_module is not None else (lambda t: None)
+        )
+
+        def read_name(element):
+            try:
+                return (element.CurrentName or "").strip()
+            except Exception:
+                return None
+
+        # This runs every couple of seconds while auto play is on, so
+        # remember the controls once found and only re-read their names.
+        # A full search of the desktop only happens when they go stale.
+        playing = None
+        name = read_name(self._cached_button) if self._cached_button is not None else None
+        if name is None or name.lower() not in ("pause", "play"):
+            self._cached_button = self._find_element_where(
+                lambda n: n.strip().lower() in ("pause", "play")
+            )
+            name = read_name(self._cached_button) if self._cached_button is not None else None
+        if name is not None and name.lower() in ("pause", "play"):
+            playing = name.lower() == "pause"
+
+        remaining = None
+        text = read_name(self._cached_remaining) if self._cached_remaining is not None else None
+        remaining = parse(text) if text is not None else None
+        if remaining is None:
+            self._cached_remaining = self._find_element_where(lambda n: parse(n) is not None)
+            text = read_name(self._cached_remaining) if self._cached_remaining is not None else None
+            remaining = parse(text) if text is not None else None
+        return playing, remaining
 
     def stop_playback(self):
         return self.send_media_key(VK_MEDIA_STOP)
@@ -467,6 +611,16 @@ class AppleMusicController:
         self._download_notice_shown = False
         self._last_progress_fraction = None
         self._progress_reported = False
+        # The playlist the playlist buttons work on. The window sets
+        # on_playlist_changed so it can relabel its buttons.
+        self.current_playlist = DEFAULT_PLAYLIST
+        self.on_playlist_changed = None
+        # Auto play next song. The window sets on_auto_play_changed to
+        # start / stop its timer, and schedule_func(ms, func) to run
+        # something once after a short wait.
+        self.auto = _autoplay_module.AutoAdvance() if _autoplay_module is not None else None
+        self.on_auto_play_changed = None
+        self.schedule_func = None
 
     def log(self, text):
         self.log_lines.append(text)
@@ -574,7 +728,7 @@ class AppleMusicController:
         self._progress_reported = True
         if done is None and total is None and gb_done is None and gb_total is None and minutes_left is None:
             self.log(
-                "Ashley, I'm downloading Favorite Songs 2 for you, and Apple Music "
+                f"Ashley, I'm downloading {self.current_playlist} for you, and Apple Music "
                 "isn't showing me the progress, the size, or the time left right now, "
                 "so I'll just let it get on with it."
             )
@@ -646,30 +800,79 @@ class AppleMusicController:
     def go_to_playlists(self):
         return self._go_to("Playlists", "Playlists")
 
-    def go_to_favorite_songs_2(self):
+    def go_to_playlist(self, name=None):
+        """Go to a playlist, the current one if no name is given."""
+        name = name or self.current_playlist
         if not self._ensure_running_and_focused():
             return False
-        if self.backend.find_and_activate("Favorite Songs 2"):
-            self.log("Got it, Ashley, opening Favorite Songs 2 for you.")
+        if self.backend.find_and_activate(name):
+            self.log(f"Got it, Ashley, opening {name} for you.")
             return True
-        self.log("Ashley, I'm sorry, I couldn't find Favorite Songs 2. Can you check that Sync Library is turned on?")
+        self.log(f"Ashley, I'm sorry, I couldn't find {name}. Can you check that Sync Library is turned on?")
         return False
 
+    def go_to_favorite_songs_2(self):
+        """Go to the current playlist (Favorite Songs 2 until another is chosen)."""
+        return self.go_to_playlist()
+
     def play_favorite_songs_2_from_start(self):
+        """Play the current playlist from the start."""
+        name = self.current_playlist
         if not self._ensure_running_and_focused():
             return False
         play_from_start = getattr(self.backend, "play_from_start", None)
-        if play_from_start is not None and play_from_start("Favorite Songs 2"):
-            self.log("Got it, playing Favorite Songs 2 from the beginning for you, Ashley.")
+        if play_from_start is not None and play_from_start(name):
+            self.log(f"Got it, playing {name} from the beginning for you, Ashley.")
             return True
-        if self.backend.find_and_activate("Favorite Songs 2"):
+        if self.backend.find_and_activate(name):
             self.log(
-                "Ashley, I opened Favorite Songs 2, but I couldn't find its Play button. "
+                f"Ashley, I opened {name}, but I couldn't find its Play button. "
                 "Press Enter on the first song to play from the beginning."
             )
             return False
-        self.log("Ashley, I'm sorry, I couldn't find Favorite Songs 2. Can you check that Sync Library is turned on?")
+        self.log(f"Ashley, I'm sorry, I couldn't find {name}. Can you check that Sync Library is turned on?")
         return False
+
+    # -- choosing another playlist -----------------------------------------
+    def list_playlists(self):
+        """Return Ashley's playlist names, the current one first, and say how many."""
+        if not self._ensure_running_and_focused():
+            return []
+        lister = getattr(self.backend, "list_playlists", None)
+        names = list(lister()) if lister is not None else []
+        names = [n for n in names if isinstance(n, str) and n.strip()]
+        if not names:
+            self.log(
+                "Ashley, I couldn't find any playlists. Can you check that "
+                "Sync Library is turned on?"
+            )
+            return []
+        names.sort(key=lambda n: 0 if n.lower() == self.current_playlist.lower() else 1)
+        self.log(
+            f"Okay Ashley, I found {len(names)} playlists. Arrow through the list, "
+            "then choose the one you want."
+        )
+        return names
+
+    def choose_playlist(self, name):
+        """Make `name` the current playlist and open it. Never picks one by itself."""
+        if not isinstance(name, str) or not name.strip():
+            self.log("Ashley, choose a playlist from the list first. I won't pick one by myself.")
+            return False
+        name = name.strip()
+        if not self._ensure_running_and_focused():
+            return False
+        if not self.backend.find_and_activate(name):
+            self.log(f"Ashley, I'm sorry, I couldn't find {name}. Your playlist is still {self.current_playlist}.")
+            return False
+        self.current_playlist = name
+        if self.on_playlist_changed is not None:
+            try:
+                self.on_playlist_changed(name)
+            except Exception:
+                pass
+        self.log(f"Got it, Ashley, your playlist is now {name}, and I've opened it for you.")
+        return True
 
     def go_to_search(self):
         return self._go_to("Search", "Search")
@@ -690,9 +893,24 @@ class AppleMusicController:
         return False
 
     # -- playback ----------------------------------------------------------
+    def _note_pause_if_playing(self):
+        """If music is playing now, a Play / Pause press is Ashley pausing on purpose."""
+        if self.auto is None or not self.auto.enabled:
+            return
+        get_state = getattr(self.backend, "get_play_state", None)
+        if get_state is None:
+            return
+        try:
+            playing, _remaining = get_state()
+        except Exception:
+            return
+        if playing is True:
+            self.auto.note_user_stop()
+
     def play_pause(self):
         if not self._ensure_running_and_focused():
             return False
+        self._note_pause_if_playing()
         if self.backend.send_media_key(VK_MEDIA_PLAY_PAUSE):
             self.log("Okay Ashley, playing or pausing that for you.")
             return True
@@ -702,6 +920,8 @@ class AppleMusicController:
     def stop(self):
         if not self._ensure_running_and_focused():
             return False
+        if self.auto is not None:
+            self.auto.note_user_stop()
         stop_playback = getattr(self.backend, "stop_playback", None)
         if stop_playback is not None and stop_playback():
             self.log("Okay Ashley, I've stopped that for you.")
@@ -720,6 +940,99 @@ class AppleMusicController:
             return True
         self.log("Ashley, I'm sorry, I couldn't skip to the next song. Press Control plus Right Arrow in Apple Music.")
         return False
+
+    def skip_song(self):
+        """Skip the song that is playing and say what comes next."""
+        if not self._ensure_running_and_focused():
+            return False
+        if not self.backend.send_media_key(VK_MEDIA_NEXT_TRACK):
+            self.log("Ashley, I'm sorry, I couldn't skip that song. Press Control plus Right Arrow in Apple Music.")
+            return False
+        # Skipping is Ashley's choice, not a song ending. The flag clears
+        # itself the next time music is seen playing.
+        if self.auto is not None:
+            self.auto.note_user_stop()
+        self.log("Okay Ashley, skipping that one.")
+        if self.auto is not None and self.auto.enabled:
+            # The auto play look announces the new song, so do not repeat it.
+            return True
+        if self.schedule_func is not None:
+            try:
+                self.schedule_func(SKIP_ANNOUNCE_DELAY_MS, self._announce_now_playing)
+                return True
+            except Exception:
+                pass
+        self._announce_now_playing()
+        return True
+
+    def _announce_now_playing(self):
+        get_now_playing = getattr(self.backend, "get_now_playing", None)
+        if get_now_playing is None:
+            return
+        try:
+            now = get_now_playing()
+        except Exception:
+            now = None
+        if now and format_song(now):
+            self.log("Ashley, now playing " + format_song(now) + ".")
+
+    # -- auto play next song ------------------------------------------------
+    @property
+    def auto_play_on(self):
+        return bool(self.auto is not None and self.auto.enabled)
+
+    def toggle_auto_play(self):
+        """Turn auto play next song on or off."""
+        if self.auto is None:
+            self.log("Ashley, I'm sorry, auto play isn't available in this app right now.")
+            return False
+        if self.auto.enabled:
+            self.auto.disable()
+            self.log("Okay Ashley, auto play next song is off.")
+        else:
+            if not self._ensure_running_and_focused():
+                return False
+            self.auto.enable()
+            self.log(
+                "Okay Ashley, auto play next song is on. I'll tell you each new song, "
+                "and if a song ends and the music stops, I'll play the next one. "
+                "Press Alt plus K to skip a song you don't like."
+            )
+        if self.on_auto_play_changed is not None:
+            try:
+                self.on_auto_play_changed(self.auto.enabled)
+            except Exception:
+                pass
+        return True
+
+    def auto_play_tick(self):
+        """One look at Apple Music for auto play. Never raises."""
+        try:
+            if self.auto is None or not self.auto.enabled or self.backend is None:
+                return
+            get_state = getattr(self.backend, "get_play_state", None)
+            if get_state is None:
+                return
+            playing, remaining = get_state()
+            title = ""
+            get_now_playing = getattr(self.backend, "get_now_playing", None)
+            if get_now_playing is not None:
+                now = get_now_playing()
+                title = format_song(now) if now else ""
+            for action in self.auto.update(title, playing, remaining):
+                if action[0] == "announce":
+                    self.log("Ashley, now playing " + action[1] + ".")
+                elif action[0] == "next":
+                    self.backend.send_media_key(VK_MEDIA_NEXT_TRACK)
+                elif action[0] == "warn_unreadable":
+                    self.log(
+                        "Ashley, I can't see how much time is left in the song, so I "
+                        "can't tell when a song ends from when you pause it. "
+                        "I won't press next by myself. Apple Music still moves on "
+                        "to the next song in a playlist on its own."
+                    )
+        except Exception:
+            pass
 
     def previous_song(self):
         if not self._ensure_running_and_focused():

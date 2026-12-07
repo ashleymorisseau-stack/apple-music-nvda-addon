@@ -2,9 +2,10 @@
 """Build apple-music-helper-1.0.0.nvda-addon (stdlib only).
 
 Validates addon/manifest.ini, copies the shared voice.py
-(Christina's Fish Audio voice, wired in) into
-addon/appModules/voice.py, py-compiles addon/appModules/AppleMusic.py,
-addon/appModules/voice.py and main_wx.py, then zips addon/ into
+(Christina's Fish Audio voice, wired in) and autoplay.py (auto play
+next song logic) into addon/appModules/, py-compiles
+addon/appModules/applemusic.py, voice.py, autoplay.py and
+main_wx.py, then zips addon/ into
 apple-music-helper-1.0.0.nvda-addon in the project root. Run from
 the project root:
 
@@ -51,30 +52,41 @@ def main():
     name = manifest["name"].strip()
     print(f"Manifest OK: {name} version {version}")
 
-    # voice.py is the single source of truth for Christina's voice.
-    # The wx app imports it from the project root; the NVDA add-on
-    # needs its own copy inside addon/appModules/, so copy it in
-    # and check the copy matches the original.
-    voice_src = ROOT / "voice.py"
-    voice_dst = ADDON_DIR / "appModules" / "voice.py"
-    if not voice_src.is_file():
-        print("ERROR: missing", voice_src)
-        return 1
-    shutil.copyfile(voice_src, voice_dst)
-    if hashlib.sha256(voice_src.read_bytes()).hexdigest() != hashlib.sha256(
-        voice_dst.read_bytes()
-    ).hexdigest():
-        print("ERROR: voice.py copy does not match the original")
-        return 1
-    print("Copied voice.py into addon/appModules/voice.py")
+    # voice.py and autoplay.py are the single sources of truth for
+    # Christina's voice and for the auto-play-next logic. The wx app
+    # imports them from the project root; the NVDA add-on needs its
+    # own copies inside addon/appModules/, so copy them in and check
+    # each copy matches the original.
+    for shared in ("voice.py", "autoplay.py"):
+        src = ROOT / shared
+        dst = ADDON_DIR / "appModules" / shared
+        if not src.is_file():
+            print("ERROR: missing", src)
+            return 1
+        shutil.copyfile(src, dst)
+        if hashlib.sha256(src.read_bytes()).hexdigest() != hashlib.sha256(
+            dst.read_bytes()
+        ).hexdigest():
+            print(f"ERROR: {shared} copy does not match the original")
+            return 1
+        print(f"Copied {shared} into addon/appModules/{shared}")
 
-    for rel in ("appModules/AppleMusic.py", "appModules/voice.py"):
+    for rel in ("appModules/applemusic.py", "appModules/voice.py", "appModules/autoplay.py"):
         path = ADDON_DIR / rel
         if not path.is_file():
             print("ERROR: missing", path)
             return 1
         py_compile.compile(str(path), doraise=True)
         print(f"Compiled OK: {rel}")
+
+    # NVDA lowercases the program name (AppleMusic.exe -> applemusic)
+    # and imports the app module with exactly that name. A file named
+    # AppleMusic.py is silently never loaded, so refuse to build one.
+    for path in (ADDON_DIR / "appModules").glob("*.py"):
+        if path.name != path.name.lower():
+            print(f"ERROR: app module {path.name} must be all lowercase, "
+                  f"or NVDA will never load it")
+            return 1
 
     # main_wx.py is the companion app, not part of the .nvda-addon zip.
     wx_path = ROOT / "main_wx.py"
