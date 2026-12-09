@@ -719,9 +719,49 @@ class TestMenu(unittest.TestCase):
     def test_menu_is_called_apple_music_helper_and_labels_name_shortcuts(self):
         shown = self._open(_make_module())
         self.assertEqual(shown["title"], "Apple Music Helper")
-        self.assertIn("Skip this song and hear the next one (NVDA+Control+K)", shown["labels"])
+        self.assertIn("&S: Skip this song and hear the next one (NVDA+Control+K)", shown["labels"])
         self.assertIn("Go to Favorite Songs 2 (NVDA+Control+F)", shown["labels"])
         self.assertIn("Auto play next song, now off (NVDA+Control+Shift+N)", shown["labels"])
+
+    def test_ashleys_letters(self):
+        self.assertEqual(apple_music.MENU_LETTERS, {
+            "announceNowPlaying": "W", "playPause": "P", "nextSong": "N",
+            "skipSong": "S", "fastForward": "F", "rewind": "R",
+            "saveBookmark": "B", "downloadFocusedSong": "D",
+            "addFocusedSongToFavoriteSongs2": "A", "toggleVoice": "V",
+        })
+
+    def test_letters_are_unique_and_belong_to_menu_items(self):
+        letters = list(apple_music.MENU_LETTERS.values())
+        self.assertEqual(len(letters), len(set(letters)), "two commands share a letter")
+        names = {name for _t, _s, name in apple_music.MENU_ITEMS}
+        for name in apple_music.MENU_LETTERS:
+            self.assertIn(name, names)
+
+    def test_lettered_items_come_first_and_read_as_letter_then_command(self):
+        shown = self._open(_make_module())
+        count = len(apple_music.MENU_LETTERS)
+        for label in shown["labels"][:count]:
+            self.assertRegex(label, r"^&[A-Z]: ")
+        for label in shown["labels"][count:]:
+            self.assertNotRegex(label, r"^&[A-Z]: ")
+        self.assertEqual(shown["labels"][0], "&W: What is playing (NVDA+Control+W)")
+        self.assertIn("&A: Add this song to Favorite Songs 2 (NVDA+Control+A)", shown["labels"])
+
+    def test_ampersand_in_playlist_name_is_not_a_letter_key(self):
+        module = _make_module()
+        module._playlist = "Rock & Roll"
+        shown = self._open(module)
+        self.assertIn("Go to Rock && Roll (NVDA+Control+F)", shown["labels"])
+
+    def test_picking_a_lettered_item_runs_that_command(self):
+        index = [n for _t, _s, n in apple_music.MENU_ITEMS].index("toggleVoice")
+        module = _make_module()
+        called = []
+        module.script_toggleVoice = lambda gesture: called.append(gesture)
+        self._open(module, pick=index)
+        _timers[0].func()
+        self.assertEqual(called, [None])
 
     def test_labels_follow_chosen_playlist_and_auto_play(self):
         module = _make_module()

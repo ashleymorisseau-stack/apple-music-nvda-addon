@@ -397,32 +397,50 @@ def _find_playlist(root, playlist):
 # shortcut. {playlist} becomes the current playlist's name, and
 # {auto} becomes "on" or "off".
 MENU_ITEMS = [
+    # Ashley's everyday commands come first, each with one letter.
+    ("What is playing", "NVDA+Control+W", "announceNowPlaying"),
+    ("Play or Pause", "NVDA+Control+Space", "playPause"),
+    ("Next song", "NVDA+Control+Down Arrow", "nextSong"),
+    ("Skip this song and hear the next one", "NVDA+Control+K", "skipSong"),
+    ("Fast forward 10 seconds", "NVDA+Control+Right Arrow", "fastForward"),
+    ("Rewind 10 seconds", "NVDA+Control+Left Arrow", "rewind"),
+    ("Bookmark the song I'm on in {playlist}", "NVDA+Control+Shift+B", "saveBookmark"),
+    ("Download this song", "NVDA+Control+D", "downloadFocusedSong"),
+    ("Add this song to {playlist}", "NVDA+Control+A", "addFocusedSongToFavoriteSongs2"),
+    ("Voice: switch between Christina and NVDA text", "NVDA+Control+Shift+V", "toggleVoice"),
+    # Everything else: arrow to it and press Enter.
     ("Choose a playlist from a list", "NVDA+Alt+P", "choosePlaylist"),
     ("Go to {playlist}", "NVDA+Control+F", "goToFavoriteSongs2"),
     ("Play {playlist} {play_mode}", "NVDA+Alt+G", "playFavoriteSongs2FromStart"),
     ("Play from the start of the playlist, now {start_toggle}", "NVDA+Alt+Shift+G", "togglePlayFromStart"),
+    ("Go back to my bookmark in {playlist}", "NVDA+Alt+B", "resumeBookmark"),
     ("Say my playlists", "NVDA+Control+Shift+L", "listPlaylists"),
     ("Go to Playlists in the sidebar", "NVDA+Control+P", "jumpToPlaylists"),
     ("Go to Search", "NVDA+Control+S", "jumpToSearch"),
-    ("What is playing", "NVDA+Control+W", "announceNowPlaying"),
-    ("Play or Pause", "NVDA+Control+Space", "playPause"),
     ("Stop", "NVDA+Control+T", "stop"),
-    ("Next song", "NVDA+Control+Down Arrow", "nextSong"),
-    ("Skip this song and hear the next one", "NVDA+Control+K", "skipSong"),
     ("Auto play next song, now {auto}", "NVDA+Control+Shift+N", "toggleAutoPlay"),
     ("Previous song", "NVDA+Control+Up Arrow", "previousSong"),
-    ("Fast forward 10 seconds", "NVDA+Control+Right Arrow", "fastForward"),
-    ("Rewind 10 seconds", "NVDA+Control+Left Arrow", "rewind"),
-    ("Add this song to {playlist}", "NVDA+Control+A", "addFocusedSongToFavoriteSongs2"),
-    ("Download this song", "NVDA+Control+D", "downloadFocusedSong"),
     ("Download {playlist}", "NVDA+Control+Shift+D", "downloadFavoriteSongs2"),
     ("Share {playlist} with a friend by text", "NVDA+Control+Shift+E", "sharePlaylist"),
-    ("Bookmark the song I'm on in {playlist}", "NVDA+Control+Shift+B", "saveBookmark"),
-    ("Go back to my bookmark in {playlist}", "NVDA+Alt+B", "resumeBookmark"),
-    ("Voice: switch between Christina and NVDA text", "NVDA+Control+Shift+V", "toggleVoice"),
     ("Sync Library help", "NVDA+Control+Shift+H", "syncLibraryHint"),
     ("Hear all shortcuts", "NVDA+Control+H", "showShortcuts"),
 ]
+
+# One-letter menu keys, chosen by Ashley: press NVDA+Alt+A, then the
+# letter, and the command runs. Each lettered item is read as
+# "N: Next song", so the menu itself teaches the letters.
+MENU_LETTERS = {
+    "announceNowPlaying": "W",
+    "playPause": "P",
+    "nextSong": "N",
+    "skipSong": "S",
+    "fastForward": "F",
+    "rewind": "R",
+    "saveBookmark": "B",
+    "downloadFocusedSong": "D",
+    "addFocusedSongToFavoriteSongs2": "A",
+    "toggleVoice": "V",
+}
 
 # Wait this long after the menu closes before running the command,
 # so Apple Music is back in front and its focused song is focused again.
@@ -1793,13 +1811,18 @@ class AppModule(appModuleHandler.AppModule):
         play_mode = "from the start" if from_start else "from where I left off"
         start_toggle = "on" if from_start else "off"
         labels = []
-        for text, shortcut, _name in MENU_ITEMS:
-            labels.append(
-                text.format(
-                    playlist=self._playlist, auto=auto,
-                    play_mode=play_mode, start_toggle=start_toggle,
-                ) + " (" + shortcut + ")"
-            )
+        for text, shortcut, name in MENU_ITEMS:
+            label = text.format(
+                playlist=self._playlist, auto=auto,
+                play_mode=play_mode, start_toggle=start_toggle,
+            ) + " (" + shortcut + ")"
+            # In a menu, "&" marks the letter key, so a playlist name
+            # with "&" in it must be doubled to show as a plain "&".
+            label = label.replace("&", "&&")
+            letter = MENU_LETTERS.get(name)
+            if letter:
+                label = "&" + letter + ": " + label
+            labels.append(label)
         return labels
 
     def _run_menu_item(self, index):
