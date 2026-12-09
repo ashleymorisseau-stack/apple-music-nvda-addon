@@ -23,7 +23,10 @@ or Apple Music do not already use that key.
 | Go to Library | Alt+L | NVDA+Ctrl+L |
 | Go to Playlists | Alt+P | NVDA+Ctrl+P |
 | Go to Favorite Songs 2 | Alt+F | NVDA+Ctrl+F |
-| Play Favorite Songs 2 from the start | Alt+G | NVDA+Shift+G |
+| Play Favorite Songs 2 (from the start, or from the bookmark if Play from the start is off) | Alt+G | NVDA+Alt+G |
+| Turn Play from the start on or off | — | NVDA+Alt+Shift+G |
+| Choose a playlist from a list | — | NVDA+Alt+P |
+| Apple Music Helper menu | — | NVDA+Alt+A |
 | Go to Search | Alt+S | NVDA+Ctrl+S |
 | List playlists | — (use Go to Playlists) | NVDA+Ctrl+Shift+L |
 | Search for a song to add | Alt+E | — (use Search) |
@@ -31,10 +34,10 @@ or Apple Music do not already use that key.
 | What's Playing | Alt+W | NVDA+Ctrl+W |
 | Play / Pause | Alt+Space | NVDA+Ctrl+Space |
 | Stop | Alt+T | NVDA+Ctrl+T |
-| Next Song | Alt+N, or Ctrl+Right | NVDA+Ctrl+Right |
-| Previous Song | Alt+B, or Ctrl+Left | NVDA+Ctrl+Left |
-| Fast Forward 10 seconds | Alt+Right, or Ctrl+Shift+Right | NVDA+Ctrl+Shift+Right |
-| Rewind 10 seconds | Alt+Left, or Ctrl+Shift+Left | NVDA+Ctrl+Shift+Left |
+| Next Song | Alt+N, or Ctrl+Right | NVDA+Ctrl+Down Arrow |
+| Previous Song | Alt+B, or Ctrl+Left | NVDA+Ctrl+Up Arrow |
+| Fast Forward 10 seconds | Alt+Right, or Ctrl+Shift+Right | NVDA+Ctrl+Right Arrow |
+| Rewind 10 seconds | Alt+Left, or Ctrl+Shift+Left | NVDA+Ctrl+Left Arrow |
 | Download this song | Alt+D | NVDA+Ctrl+D |
 | Download Favorite Songs 2 (whole playlist) | Alt+Shift+D | NVDA+Ctrl+Shift+D |
 | Hear these shortcuts | Alt+H | NVDA+Ctrl+H |
@@ -50,8 +53,11 @@ or Apple Music do not already use that key.
   Apple Music it still opens NVDA's settings.
 - **NVDA+Ctrl+F (Favorite Songs 2)** is also NVDA's Find shortcut in
   browse mode. Inside Apple Music the add-on wins.
-- **Play Favorite Songs 2 from the start uses NVDA+Shift+G**, not
-  NVDA+Ctrl+G, because NVDA+Ctrl+G is NVDA's General settings.
+- **The menu, Choose a playlist and Play the playlist use NVDA+Alt**
+  (A, P and G). Other add-ons' global plugins get keys before an app
+  module does: NVDA Extension Global Plugin uses NVDA+Ctrl+Shift+M and
+  NVDA+Ctrl+Shift+P, and Role Play Audio uses NVDA+Shift+G, so the old
+  keys never reached Apple Music Helper.
 - **Play / Pause uses NVDA+Ctrl+Space**, not NVDA+Ctrl+P, because
   Ctrl+P is Playlists.
 - **List playlists uses NVDA+Ctrl+Shift+L**, because Ctrl+L is Library.

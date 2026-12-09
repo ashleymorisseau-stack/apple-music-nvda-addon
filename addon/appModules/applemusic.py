@@ -118,6 +118,114 @@ def _load_shared(name):
 # share shortcut says so and nothing else in the add-on is affected.
 _sharing = _load_shared("sharing")
 
+# Remember where Ashley left off in a playlist (bookmarks.py). If it is
+# missing, the bookmark shortcuts say so and nothing else is affected.
+_bookmarks = _load_shared("bookmarks")
+
+# After opening a playlist, wait this long for Apple Music to show its songs.
+_PAGE_WAIT_MS = 1200
+# Stop looking after this many controls, so a huge page cannot stall NVDA.
+_MAX_ROWS_TO_SCAN = 4000
+
+
+def _settings_file(name):
+    """A file in NVDA's settings folder, under appleMusicHelper.
+
+    Outside the add-on folder on purpose: add-on updates never erase
+    it, and it is never packed into the add-on that gets shared.
+    """
+    import os
+
+    try:
+        import globalVars
+        base = globalVars.appArgs.configPath
+    except Exception:
+        base = os.path.join(os.environ.get("APPDATA", ""), "nvda")
+    return os.path.join(base, "appleMusicHelper", name)
+
+
+def _read_settings():
+    """Apple Music Helper settings from settings.json. Missing or bad file means defaults."""
+    import json
+
+    try:
+        with open(_settings_file("settings.json"), "r", encoding="utf-8") as handle:
+            data = json.loads(handle.read())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_setting(key, value):
+    """Save one setting. Returns True if saved. Never raises."""
+    import json
+    import os
+
+    path = _settings_file("settings.json")
+    try:
+        data = _read_settings()
+        data[key] = value
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def _play_from_start_on():
+    """True (the default) when NVDA+Alt+G plays a playlist from its first song."""
+    return _read_settings().get("play_from_start", True) is not False
+
+
+def _read_bookmarks():
+    try:
+        with open(_settings_file("bookmarks.json"), "r", encoding="utf-8") as handle:
+            return _bookmarks.parse(handle.read())
+    except OSError:
+        return {}
+
+
+def _write_bookmarks(data):
+    """Save bookmarks. Returns True if saved. Never raises."""
+    import os
+
+    path = _settings_file("bookmarks.json")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(_bookmarks.dumps(data))
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def _collect_named(root, limit=_MAX_ROWS_TO_SCAN):
+    """Every named control under root (not root itself), in page order, up to limit."""
+    found = []
+    stack = []
+    try:
+        stack = list(reversed(getattr(root, "children", []) or []))
+    except Exception:
+        return found
+    seen = 0
+    while stack and seen < limit:
+        obj = stack.pop()
+        seen += 1
+        try:
+            name = getattr(obj, "name", None)
+            if isinstance(name, str) and name.strip():
+                found.append(obj)
+            children = getattr(obj, "children", []) or []
+        except Exception:
+            continue
+        stack.extend(reversed(children))
+    return found
+
 
 def _friends_path():
     """friends.txt in NVDA's settings folder, under appleMusicHelper.
@@ -192,26 +300,29 @@ SHORTCUTS_TEXT = (
     "Hi Ashley, here are your shortcuts. "
     "Library, NVDA plus Control plus L. "
     "Playlists, NVDA plus Control plus P. "
-    "Choose a playlist from a list, NVDA plus Control plus Shift plus P. "
+    "Choose a playlist from a list, NVDA plus Alt plus P. "
     "Go to your current playlist, Favorite Songs 2 until you choose another, NVDA plus Control plus F. "
-    "Play your current playlist from the start, NVDA plus Shift plus G. "
+    "Play your current playlist, from the start or from where you left off, NVDA plus Alt plus G. "
+    "Turn Play from the start on or off, NVDA plus Alt plus Shift plus G. "
     "Search, NVDA plus Control plus S. "
     "List playlists, NVDA plus Control plus Shift plus L. "
     "What is playing, NVDA plus Control plus W. "
     "Play or Pause, NVDA plus Control plus Space. "
     "Stop, NVDA plus Control plus T. "
-    "Next song, NVDA plus Control plus Right Arrow. "
+    "Next song, NVDA plus Control plus Down Arrow. "
     "Skip this song and hear the next one, NVDA plus Control plus K. "
     "Turn auto play next song on or off, NVDA plus Control plus Shift plus N. "
-    "Previous song, NVDA plus Control plus Left Arrow. "
-    "Fast forward 10 seconds, NVDA plus Control plus Shift plus Right Arrow. "
-    "Rewind 10 seconds, NVDA plus Control plus Shift plus Left Arrow. "
+    "Previous song, NVDA plus Control plus Up Arrow. "
+    "Fast forward 10 seconds, NVDA plus Control plus Right Arrow. "
+    "Rewind 10 seconds, NVDA plus Control plus Left Arrow. "
     "Add this song to your current playlist, NVDA plus Control plus A. "
     "Download this song, NVDA plus Control plus D. "
     "Download your current playlist, NVDA plus Control plus Shift plus D. "
     "Hear these shortcuts, NVDA plus Control plus H. "
-    "Open the Apple Music Helper menu, NVDA plus Control plus Shift plus M. "
+    "Open the Apple Music Helper menu, NVDA plus Alt plus A. "
     "Share your current playlist with a friend by text, NVDA plus Control plus Shift plus E. "
+    "Bookmark the song you are on, NVDA plus Control plus Shift plus B. "
+    "Go back to your bookmark and keep listening, NVDA plus Alt plus B. "
     "Voice, switch between Christina and NVDA text, NVDA plus Control plus Shift plus V. "
     "Sync Library help, NVDA plus Control plus Shift plus H."
 )
@@ -281,30 +392,33 @@ def _find_playlist(root, playlist):
     return _find_by_name(root, playlist)
 
 
-# The Apple Music Helper menu (NVDA+Control+Shift+M). Each item says
+# The Apple Music Helper menu (NVDA+Alt+A). Each item says
 # what it does and its own shortcut, and runs the same script as the
 # shortcut. {playlist} becomes the current playlist's name, and
 # {auto} becomes "on" or "off".
 MENU_ITEMS = [
-    ("Choose a playlist from a list", "NVDA+Control+Shift+P", "choosePlaylist"),
+    ("Choose a playlist from a list", "NVDA+Alt+P", "choosePlaylist"),
     ("Go to {playlist}", "NVDA+Control+F", "goToFavoriteSongs2"),
-    ("Play {playlist} from the start", "NVDA+Shift+G", "playFavoriteSongs2FromStart"),
+    ("Play {playlist} {play_mode}", "NVDA+Alt+G", "playFavoriteSongs2FromStart"),
+    ("Play from the start of the playlist, now {start_toggle}", "NVDA+Alt+Shift+G", "togglePlayFromStart"),
     ("Say my playlists", "NVDA+Control+Shift+L", "listPlaylists"),
     ("Go to Playlists in the sidebar", "NVDA+Control+P", "jumpToPlaylists"),
     ("Go to Search", "NVDA+Control+S", "jumpToSearch"),
     ("What is playing", "NVDA+Control+W", "announceNowPlaying"),
     ("Play or Pause", "NVDA+Control+Space", "playPause"),
     ("Stop", "NVDA+Control+T", "stop"),
-    ("Next song", "NVDA+Control+Right Arrow", "nextSong"),
+    ("Next song", "NVDA+Control+Down Arrow", "nextSong"),
     ("Skip this song and hear the next one", "NVDA+Control+K", "skipSong"),
     ("Auto play next song, now {auto}", "NVDA+Control+Shift+N", "toggleAutoPlay"),
-    ("Previous song", "NVDA+Control+Left Arrow", "previousSong"),
-    ("Fast forward 10 seconds", "NVDA+Control+Shift+Right Arrow", "fastForward"),
-    ("Rewind 10 seconds", "NVDA+Control+Shift+Left Arrow", "rewind"),
+    ("Previous song", "NVDA+Control+Up Arrow", "previousSong"),
+    ("Fast forward 10 seconds", "NVDA+Control+Right Arrow", "fastForward"),
+    ("Rewind 10 seconds", "NVDA+Control+Left Arrow", "rewind"),
     ("Add this song to {playlist}", "NVDA+Control+A", "addFocusedSongToFavoriteSongs2"),
     ("Download this song", "NVDA+Control+D", "downloadFocusedSong"),
     ("Download {playlist}", "NVDA+Control+Shift+D", "downloadFavoriteSongs2"),
     ("Share {playlist} with a friend by text", "NVDA+Control+Shift+E", "sharePlaylist"),
+    ("Bookmark the song I'm on in {playlist}", "NVDA+Control+Shift+B", "saveBookmark"),
+    ("Go back to my bookmark in {playlist}", "NVDA+Alt+B", "resumeBookmark"),
     ("Voice: switch between Christina and NVDA text", "NVDA+Control+Shift+V", "toggleVoice"),
     ("Sync Library help", "NVDA+Control+Shift+H", "syncLibraryHint"),
     ("Hear all shortcuts", "NVDA+Control+H", "showShortcuts"),
@@ -386,25 +500,123 @@ def _choose_from_list(title, names, on_choice):
 
 
 def _speak(text):
-    """Speak text exactly once.
+    """Speak text exactly once, without ever making NVDA wait.
 
-    Christina's Fish Audio voice first, when her key file is
-    present. Otherwise NVDA reads the same text once via
-    ui.message. Never both, never Microsoft David.
+    Christina's Fish Audio voice runs on a background thread, one
+    message at a time. Fetching her audio from the internet and playing
+    it took up to 19 seconds on NVDA's main thread before, and NVDA
+    could not speak or take keys for that long. Now NVDA keeps working
+    while she talks.
+
+    NVDA reads the message itself, once, when Christina is off or has
+    no key file, when two messages are already waiting for her, or
+    when Fish Audio does not answer within _VOICE_TIMEOUT_SECONDS or
+    her audio cannot play. Never both, never Microsoft David.
     """
-    if _voice is not None:
+    if not _christina_ready():
+        _nvda_says(text)
+        return
+    with _voice_lock:
+        global _voice_worker
+        if _voice_jobs.qsize() >= _VOICE_MAX_WAITING:
+            busy = True
+        else:
+            busy = False
+            _voice_jobs.put(text)
+            if _voice_worker is None:
+                _voice_worker = _start_in_background(_voice_loop)
+    if busy:
+        _nvda_says(text)
+
+
+import queue as _queue
+import threading as _threading
+
+# Give up on Fish Audio after this long and let NVDA read the message.
+_VOICE_TIMEOUT_SECONDS = 6
+# If this many messages are already waiting for Christina, NVDA reads
+# the new one right away, so she never falls behind what is happening.
+_VOICE_MAX_WAITING = 2
+# The voice thread stops after this long with nothing to say.
+_VOICE_IDLE_SECONDS = 30
+
+_voice_jobs = _queue.Queue()
+_voice_lock = _threading.Lock()
+_voice_worker = None
+
+
+def _christina_ready():
+    """True when Christina is chosen and her key file is there."""
+    try:
+        return (
+            _voice is not None
+            and _voice.get_selected_voice_name() != "none"
+            and bool(_voice.key_file_present())
+        )
+    except Exception:
+        return False
+
+
+def _nvda_says(text):
+    """NVDA reads text once. Safe to call from any thread."""
+    if _threading.current_thread() is not _threading.main_thread():
         try:
-            if _voice.speak_once(text, fallback_func=lambda t: ui.message(t)) in (
-                "fish",
-                "nvda",
-            ):
-                return
+            import queueHandler
+            queueHandler.queueFunction(queueHandler.eventQueue, ui.message, text)
+            return
         except Exception:
             pass
     try:
         ui.message(text)
     except Exception:
         pass
+
+
+def _start_in_background(func):
+    thread = _threading.Thread(target=func, name="AppleMusicHelperVoice", daemon=True)
+    thread.start()
+    return thread
+
+
+def _voice_job(text):
+    """Speak one message in Christina's voice, or have NVDA read it. Runs on the voice thread."""
+    heard = False
+    if _christina_ready():
+        try:
+            heard = bool(_voice.speak_with_fish_audio(
+                text,
+                request_func=lambda key, t, ref: _voice._post_tts(
+                    key, t, ref, timeout=_VOICE_TIMEOUT_SECONDS
+                ),
+            ))
+        except Exception:
+            heard = False
+    if not heard:
+        _nvda_says(text)
+
+
+def _voice_loop():
+    global _voice_worker
+    while True:
+        try:
+            text = _voice_jobs.get(timeout=_VOICE_IDLE_SECONDS)
+        except _queue.Empty:
+            with _voice_lock:
+                if _voice_jobs.empty():
+                    _voice_worker = None
+                    return
+            continue
+        _voice_job(text)
+
+
+def _drain_voice_jobs():
+    """Speak every waiting message now, on this thread. For tests."""
+    while True:
+        try:
+            text = _voice_jobs.get_nowait()
+        except _queue.Empty:
+            return
+        _voice_job(text)
 
 
 def _activate(obj):
@@ -916,7 +1128,7 @@ class AppModule(appModuleHandler.AppModule):
     @script(
         description="Choose a playlist from a list. It becomes your current playlist and opens.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+control+shift+p",
+        gesture="kb:NVDA+alt+p",
     )
     def script_choosePlaylist(self, gesture):
         try:
@@ -962,12 +1174,29 @@ class AppModule(appModuleHandler.AppModule):
             _speak(f"Ashley, I'm sorry, I couldn't find {playlist}.")
 
     @script(
-        description="Go to your current playlist and play it from the beginning.",
+        description="Play your current playlist: from the start, or from where you left off if Play from the start is off.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+shift+g",
+        gesture="kb:NVDA+alt+g",
     )
     def script_playFavoriteSongs2FromStart(self, gesture):
         playlist = self._playlist
+        try:
+            if not _play_from_start_on():
+                entry = None
+                if _bookmarks is not None:
+                    entry = _bookmarks.recall(_read_bookmarks(), playlist)
+                if entry is not None:
+                    self.script_resumeBookmark(None)
+                    return
+                _speak(
+                    f"Ashley, you haven't bookmarked a song in {playlist} yet, "
+                    "so I'll start it from the beginning."
+                )
+            self._play_playlist_from_start(playlist)
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't play {playlist}.")
+
+    def _play_playlist_from_start(self, playlist):
         try:
             root = self._search_root()
             found = _find_playlist(root, playlist)
@@ -991,6 +1220,30 @@ class AppModule(appModuleHandler.AppModule):
             )
         except Exception:
             _speak(f"Ashley, I'm sorry, I couldn't play {playlist} from the beginning.")
+
+    @script(
+        description="Turn Play from the start on or off. When off, playing a playlist picks up where you left off.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+alt+shift+g",
+    )
+    def script_togglePlayFromStart(self, gesture):
+        try:
+            turn_on = not _play_from_start_on()
+            if not _save_setting("play_from_start", turn_on):
+                _speak("Ashley, I'm sorry, I couldn't change that setting just now.")
+                return
+            if turn_on:
+                _speak(
+                    "Okay Ashley, Play from the start is on. NVDA plus Alt plus G "
+                    "plays your playlist from the first song."
+                )
+            else:
+                _speak(
+                    "Okay Ashley, Play from the start is off. NVDA plus Alt plus G "
+                    "picks up where you left off, at your bookmark."
+                )
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't change that setting just now.")
 
     @script(
         description="Play or pause. Plays the focused song, or toggles playback.",
@@ -1035,7 +1288,7 @@ class AppModule(appModuleHandler.AppModule):
     @script(
         description="Next song.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+control+right",
+        gesture="kb:NVDA+control+down",
     )
     def script_nextSong(self, gesture):
         self._transport("next", "mediaNextTrack", "Okay Ashley, here's the next song.")
@@ -1101,7 +1354,7 @@ class AppModule(appModuleHandler.AppModule):
     @script(
         description="Previous song.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+control+left",
+        gesture="kb:NVDA+control+up",
     )
     def script_previousSong(self, gesture):
         self._transport("previous", "mediaPrevTrack", "Okay Ashley, going back to the previous song.")
@@ -1109,7 +1362,7 @@ class AppModule(appModuleHandler.AppModule):
     @script(
         description="Fast forward 10 seconds.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+control+shift+right",
+        gesture="kb:NVDA+control+right",
     )
     def script_fastForward(self, gesture):
         self._seek(_SEEK_SECONDS, "Fast forward")
@@ -1117,7 +1370,7 @@ class AppModule(appModuleHandler.AppModule):
     @script(
         description="Rewind 10 seconds.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+control+shift+left",
+        gesture="kb:NVDA+control+left",
     )
     def script_rewind(self, gesture):
         self._seek(-_SEEK_SECONDS, "Rewind")
@@ -1427,6 +1680,104 @@ class AppModule(appModuleHandler.AppModule):
         except Exception:
             _speak(f"Ashley, I'm sorry, I couldn't share {playlist}.")
 
+    # -- bookmark: remember where Ashley left off -------------------------
+    @script(
+        description="Bookmark the song you are on in your current playlist, so you can come back to it later.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+control+shift+b",
+    )
+    def script_saveBookmark(self, gesture):
+        playlist = self._playlist
+        try:
+            if _bookmarks is None:
+                _speak("Ashley, I'm sorry, bookmarks aren't available in this add-on right now.")
+                return
+            # What is playing comes first: that is the song she is on.
+            # The focused song is the fallback, when nothing shows as playing.
+            song = self._current_title(self._search_root()) or self._focused_song_name()
+            if not song:
+                _speak(
+                    "Ashley, I can't tell which song you're on right now. "
+                    "Play a song or move to one, then try again."
+                )
+                return
+            pretty = _format_song(song)
+            import datetime
+            saved = datetime.datetime.now().isoformat(timespec="seconds")
+            data = _bookmarks.remember(_read_bookmarks(), playlist, song, saved)
+            if not _write_bookmarks(data):
+                _speak(f"Ashley, I'm sorry, I couldn't save your bookmark for {pretty}.")
+                return
+            _speak(
+                f"Got it, Ashley, I've bookmarked {pretty} in {playlist}. "
+                "Press NVDA plus Alt plus B to come back to it."
+            )
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't save your bookmark.")
+
+    @script(
+        description="Go back to the song you bookmarked in your current playlist and play it.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+alt+b",
+    )
+    def script_resumeBookmark(self, gesture):
+        playlist = self._playlist
+        try:
+            if _bookmarks is None:
+                _speak("Ashley, I'm sorry, bookmarks aren't available in this add-on right now.")
+                return
+            entry = _bookmarks.recall(_read_bookmarks(), playlist)
+            if entry is None:
+                _speak(
+                    f"Ashley, you haven't bookmarked a song in {playlist} yet. "
+                    "Press NVDA plus Control plus Shift plus B while a song is playing to bookmark it."
+                )
+                return
+            song = entry["song"]
+            found = _find_playlist(self._search_root(), playlist)
+            if found is None:
+                _speak(f"Ashley, I'm sorry, I couldn't find {playlist}. Can you check that Sync Library is turned on?")
+                return
+            if not _activate(found):
+                try:
+                    found.setFocus()
+                except Exception:
+                    pass
+            self._later(_PAGE_WAIT_MS, lambda: self._resume_step_play(playlist, song))
+        except Exception:
+            _speak("Ashley, I'm sorry, I couldn't go back to your bookmark.")
+
+    def _resume_step_play(self, playlist, song):
+        """Step 2: the playlist is open. Find the bookmarked song and play it."""
+        pretty = _format_song(song)
+        try:
+            root = self._search_root()
+            rows = [
+                obj for obj in _collect_named(root)
+                # Skip the Now Playing bar: it may show the same song,
+                # and pressing it does not play the song in the playlist.
+                if "now playing" not in (obj.name or "").lower()
+            ]
+            index = _bookmarks.pick_row([obj.name for obj in rows], song)
+            if index is None:
+                _speak(
+                    f"Ashley, I opened {playlist}, but I couldn't find {pretty} on the screen. "
+                    "Apple Music only shows part of a long playlist at a time, so it may be "
+                    "further down. Arrow down the songs until you hear it, then press Enter."
+                )
+                return
+            row = rows[index]
+            try:
+                row.setFocus()
+            except Exception:
+                pass
+            # Enter on a song row plays it, and the playlist carries on from there.
+            if not _press_key("enter"):
+                _activate(row)
+            _speak(f"Okay Ashley, picking up {playlist} where you left off, with {pretty}.")
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't go back to {pretty}.")
+
     @script(
         description="Hear the full Apple Music Helper shortcut list.",
         category="Apple Music Helper",
@@ -1438,10 +1789,16 @@ class AppModule(appModuleHandler.AppModule):
     # -- the Apple Music Helper menu -------------------------------------
     def _menu_labels(self):
         auto = "on" if (self._auto is not None and self._auto.enabled) else "off"
+        from_start = _play_from_start_on()
+        play_mode = "from the start" if from_start else "from where I left off"
+        start_toggle = "on" if from_start else "off"
         labels = []
         for text, shortcut, _name in MENU_ITEMS:
             labels.append(
-                text.format(playlist=self._playlist, auto=auto) + " (" + shortcut + ")"
+                text.format(
+                    playlist=self._playlist, auto=auto,
+                    play_mode=play_mode, start_toggle=start_toggle,
+                ) + " (" + shortcut + ")"
             )
         return labels
 
@@ -1463,7 +1820,7 @@ class AppModule(appModuleHandler.AppModule):
     @script(
         description="Open the Apple Music Helper menu, with every command and its shortcut.",
         category="Apple Music Helper",
-        gesture="kb:NVDA+control+shift+m",
+        gesture="kb:NVDA+alt+a",
     )
     def script_showMenu(self, gesture):
         try:

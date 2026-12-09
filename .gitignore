@@ -7,3 +7,6 @@ voice_choice.txt
 # Python cache.
 __pycache__/
 *.pyc
+
+# Contacts export: private, never pushed to GitHub.
+*.vcf

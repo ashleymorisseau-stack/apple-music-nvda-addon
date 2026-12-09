@@ -19,7 +19,10 @@ The same letter means the same job in this add-on and in the wxPython companion 
 - Library: NVDA plus Control plus L
 - Playlists: NVDA plus Control plus P
 - Go to Favorite Songs 2: NVDA plus Control plus F
-- Play Favorite Songs 2 from the start: NVDA plus Shift plus G
+- Play Favorite Songs 2, from the start or from where you left off: NVDA plus Alt plus G
+- Turn Play from the start on or off: NVDA plus Alt plus Shift plus G
+- Choose a playlist from a list: NVDA plus Alt plus P
+- Open the Apple Music Helper menu: NVDA plus Alt plus A
 - Search: NVDA plus Control plus S
 - List playlists: NVDA plus Control plus Shift plus L
 - What is playing: NVDA plus Control plus W
@@ -67,7 +70,7 @@ Everything is spoken to you by name, in full sentences:
 
 - NVDA plus Control plus S (Search) is also NVDA's Select Synthesizer / Speech settings shortcut. Inside Apple Music, this add-on wins and you get Search. Outside Apple Music, NVDA plus Control plus S still opens NVDA's settings.
 - NVDA plus Control plus F (Favorite Songs 2) is also NVDA's Find shortcut in browse mode. Inside Apple Music, this add-on wins and you get Favorite Songs 2.
-- Play Favorite Songs 2 from the start uses NVDA plus Shift plus G, not NVDA plus Control plus G, because NVDA plus Control plus G is NVDA's General settings.
+- The menu (NVDA plus Alt plus A), Choose a playlist (NVDA plus Alt plus P) and Play the playlist (NVDA plus Alt plus G) use NVDA plus Alt, because other add-ons take their first keys before Apple Music Helper sees them: NVDA Extension Global Plugin uses NVDA plus Control plus Shift plus M and P, and Role Play Audio uses NVDA plus Shift plus G.
 - Play or Pause uses NVDA plus Control plus Space, not NVDA plus Control plus P, because Control plus P is Playlists.
 - List playlists uses NVDA plus Control plus Shift plus L, because Control plus L is Library.
 - NVDA plus Control plus A (Add this song) and NVDA plus Control plus Right / Left Arrow (Next / Previous) can clash with select-all and word navigation in a text box. They work when Apple Music's song list is in focus, not while you are typing.

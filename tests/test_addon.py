@@ -106,6 +106,54 @@ spec = importlib.util.spec_from_file_location("AppleMusic", MODULE_PATH)
 apple_music = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apple_music)
 
+# Every test uses a throwaway settings folder, never Ashley's real
+# %APPDATA%\nvda\appleMusicHelper folder.
+import atexit
+import tempfile
+
+_SETTINGS_TMP = tempfile.TemporaryDirectory()
+atexit.register(_SETTINGS_TMP.cleanup)
+
+
+def _tmp_settings_file(name, _base=_SETTINGS_TMP.name):
+    return str(Path(_base) / "appleMusicHelper" / name)
+
+
+apple_music._settings_file = _tmp_settings_file
+
+# Never call Fish Audio or play audio in tests: no voice unless a test
+# sets a fake one, and voice jobs only run when a test drains them.
+apple_music._voice = None
+_REAL_START_IN_BACKGROUND = apple_music._start_in_background
+apple_music._start_in_background = lambda func: None
+
+
+class _FakeChristina:
+    """Fake voice: records what Christina was asked to say."""
+
+    def __init__(self, heard=True, chosen="christina", key=True):
+        self.heard = heard
+        self.chosen = chosen
+        self.key = key
+        self.spoken = []
+
+    def get_selected_voice_name(self):
+        return self.chosen
+
+    def set_selected_voice(self, name):
+        self.chosen = name
+        return True
+
+    def key_file_present(self):
+        return self.key
+
+    def _post_tts(self, key, text, ref, timeout=30):
+        return b"audio"
+
+    def speak_with_fish_audio(self, text, request_func=None, **kwargs):
+        self.spoken.append(text)
+        return self.heard
+
 
 class FakeObj:
     def __init__(self, name, children=None, value=None, parent=None):
@@ -146,26 +194,29 @@ class TestAppModule(unittest.TestCase):
             "script_jumpToSearch": "kb:NVDA+control+s",
             "script_jumpToPlaylists": "kb:NVDA+control+p",
             "script_listPlaylists": "kb:NVDA+control+shift+l",
-            "script_choosePlaylist": "kb:NVDA+control+shift+p",
+            "script_choosePlaylist": "kb:NVDA+alt+p",
             "script_goToFavoriteSongs2": "kb:NVDA+control+f",
-            "script_playFavoriteSongs2FromStart": "kb:NVDA+shift+g",
+            "script_playFavoriteSongs2FromStart": "kb:NVDA+alt+g",
             "script_playPause": "kb:NVDA+control+space",
             "script_stop": "kb:NVDA+control+t",
-            "script_nextSong": "kb:NVDA+control+right",
+            "script_nextSong": "kb:NVDA+control+down",
             "script_skipSong": "kb:NVDA+control+k",
             "script_toggleAutoPlay": "kb:NVDA+control+shift+n",
-            "script_previousSong": "kb:NVDA+control+left",
-            "script_fastForward": "kb:NVDA+control+shift+right",
-            "script_rewind": "kb:NVDA+control+shift+left",
+            "script_previousSong": "kb:NVDA+control+up",
+            "script_fastForward": "kb:NVDA+control+right",
+            "script_rewind": "kb:NVDA+control+left",
             "script_addFocusedSongToFavoriteSongs2": "kb:NVDA+control+a",
             "script_downloadFocusedSong": "kb:NVDA+control+d",
             "script_downloadFavoriteSongs2": "kb:NVDA+control+shift+d",
             "script_showShortcuts": "kb:NVDA+control+h",
             "script_toggleVoice": "kb:NVDA+control+shift+v",
             "script_syncLibraryHint": "kb:NVDA+control+shift+h",
-            "script_showMenu": "kb:NVDA+control+shift+m",
+            "script_showMenu": "kb:NVDA+alt+a",
+            "script_saveBookmark": "kb:NVDA+control+shift+b",
+            "script_resumeBookmark": "kb:NVDA+alt+b",
+            "script_togglePlayFromStart": "kb:NVDA+alt+shift+g",
         }
-        self.assertEqual(len(expected), 22)
+        self.assertEqual(len(expected), 25)
         gestures = []
         for name, gesture in expected.items():
             func = getattr(apple_music.AppModule, name, None)
@@ -301,28 +352,93 @@ class TestAppModule(unittest.TestCase):
         for word in ("Library", "Playlists", "Favorite Songs 2", "Search", "Stop", "Download"):
             self.assertIn(word, text)
 
-    def test_speak_uses_christina_once_and_not_nvda(self):
-        # Fake voice module: Christina speaks, so ui.message must
-        # not also speak the same message.
-        class _FakeVoice:
-            def speak_once(self, text, fallback_func=None, **kwargs):
-                return "fish"
-
-            def get_selected_voice_name(self):
-                return "christina"
-
-            def set_selected_voice(self, name):
-                return True
-
+    def _with_voice(self, fake):
         original_voice = apple_music._voice
-        apple_music._voice = _FakeVoice()
-        try:
-            fav = FakeObj("Favorite Songs 2")
-            sys.modules["api"]._foreground = FakeObj("Apple Music", [fav])
-            _make_module().script_goToFavoriteSongs2(None)
-            self.assertEqual(_messages, [], "Christina spoke, so NVDA must not repeat it")
-        finally:
-            apple_music._voice = original_voice
+        apple_music._voice = fake
+        self.addCleanup(setattr, apple_music, "_voice", original_voice)
+        # Leave no message behind for the next test.
+        self.addCleanup(apple_music._drain_voice_jobs)
+
+    def test_speak_never_makes_nvda_wait_for_christina(self):
+        fake = _FakeChristina()
+        self._with_voice(fake)
+        fav = FakeObj("Favorite Songs 2")
+        sys.modules["api"]._foreground = FakeObj("Apple Music", [fav])
+        _make_module().script_goToFavoriteSongs2(None)
+        # The script returned before Christina was asked anything.
+        self.assertEqual(fake.spoken, [])
+        self.assertEqual(_messages, [])
+        apple_music._drain_voice_jobs()
+        self.assertEqual(fake.spoken, ["Got it, Ashley, opening Favorite Songs 2 for you."])
+        self.assertEqual(_messages, [], "Christina spoke, so NVDA must not repeat it")
+
+    def test_nvda_reads_it_once_when_christina_fails(self):
+        fake = _FakeChristina(heard=False)
+        self._with_voice(fake)
+        apple_music._speak("Ashley, hello.")
+        apple_music._drain_voice_jobs()
+        self.assertEqual(fake.spoken, ["Ashley, hello."])
+        self.assertEqual(_messages, ["Ashley, hello."])
+
+    def test_nvda_reads_right_away_when_christina_is_off_or_has_no_key(self):
+        for fake in (_FakeChristina(chosen="none"), _FakeChristina(key=False)):
+            _messages.clear()
+            self._with_voice(fake)
+            apple_music._speak("Ashley, hello.")
+            self.assertEqual(_messages, ["Ashley, hello."], "no waiting for the voice thread")
+            apple_music._drain_voice_jobs()
+            self.assertEqual(fake.spoken, [])
+            self.assertEqual(_messages, ["Ashley, hello."], "read once, not twice")
+
+    def test_backlog_goes_to_nvda_so_christina_never_falls_behind(self):
+        fake = _FakeChristina()
+        self._with_voice(fake)
+        for n in range(1, 5):
+            apple_music._speak(f"Ashley, message {n}.")
+        self.assertEqual(_messages, ["Ashley, message 3.", "Ashley, message 4."])
+        apple_music._drain_voice_jobs()
+        self.assertEqual(fake.spoken, ["Ashley, message 1.", "Ashley, message 2."])
+
+    def test_christina_switched_off_while_waiting_means_nvda_reads_it(self):
+        fake = _FakeChristina()
+        self._with_voice(fake)
+        apple_music._speak("Ashley, hello.")
+        fake.chosen = "none"
+        apple_music._drain_voice_jobs()
+        self.assertEqual(fake.spoken, [])
+        self.assertEqual(_messages, ["Ashley, hello."])
+
+    def test_real_voice_thread_speaks_in_order_then_stops(self):
+        import threading
+        import time
+
+        fake = _FakeChristina()
+        gate = threading.Event()
+        original_speak = fake.speak_with_fish_audio
+
+        def slow_speak(text, **kwargs):
+            gate.wait(2)  # Christina is "talking"
+            return original_speak(text, **kwargs)
+
+        fake.speak_with_fish_audio = slow_speak
+        self._with_voice(fake)
+        self.addCleanup(setattr, apple_music, "_start_in_background", apple_music._start_in_background)
+        self.addCleanup(setattr, apple_music, "_VOICE_IDLE_SECONDS", apple_music._VOICE_IDLE_SECONDS)
+        apple_music._start_in_background = _REAL_START_IN_BACKGROUND
+        apple_music._VOICE_IDLE_SECONDS = 0.05
+
+        started = time.monotonic()
+        apple_music._speak("Ashley, one.")
+        apple_music._speak("Ashley, two.")
+        self.assertLess(time.monotonic() - started, 0.5, "_speak must return while she talks")
+        worker = apple_music._voice_worker
+        self.assertIsNotNone(worker)
+        gate.set()
+        worker.join(3)
+        self.assertFalse(worker.is_alive(), "the voice thread stops when idle")
+        self.assertIsNone(apple_music._voice_worker)
+        self.assertEqual(fake.spoken, ["Ashley, one.", "Ashley, two."])
+        self.assertEqual(_messages, [])
 
     def test_toggle_voice_switches_christina_off_and_on(self):
         class _FakeVoice:
@@ -562,7 +678,10 @@ class TestMenu(unittest.TestCase):
 
     @staticmethod
     def _gesture_for(shortcut):
-        keys = shortcut.replace("Right Arrow", "right").replace("Left Arrow", "left")
+        keys = (
+            shortcut.replace("Right Arrow", "right").replace("Left Arrow", "left")
+            .replace("Up Arrow", "up").replace("Down Arrow", "down")
+        )
         parts = keys.split("+")
         return "kb:" + "+".join(["NVDA"] + [p.lower() for p in parts[1:]])
 
@@ -609,7 +728,7 @@ class TestMenu(unittest.TestCase):
         module._playlist = "Albanian Lex"
         module.script_toggleAutoPlay(None)
         shown = self._open(module)
-        self.assertIn("Play Albanian Lex from the start (NVDA+Shift+G)", shown["labels"])
+        self.assertIn("Play Albanian Lex from the start (NVDA+Alt+G)", shown["labels"])
         self.assertIn("Auto play next song, now on (NVDA+Control+Shift+N)", shown["labels"])
 
     def test_choosing_an_item_runs_it_after_apple_music_is_back(self):
@@ -756,6 +875,196 @@ class TestSkipAndAutoPlay(unittest.TestCase):
         module.terminate()
         self.assertTrue(_timers[-1].stopped)
         self.assertFalse(module._auto.enabled)
+
+
+class TestBookmark(unittest.TestCase):
+    """Bookmark the song Ashley is on, then go back to it later."""
+
+    def setUp(self):
+        import tempfile
+
+        _messages.clear()
+        _timers.clear()
+        sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names.clear()
+        # Never touch Ashley's real NVDA settings folder in tests.
+        self._tmp = tempfile.TemporaryDirectory()
+        self._original_settings_file = apple_music._settings_file
+        tmp = self._tmp.name
+        apple_music._settings_file = lambda name: str(Path(tmp) / "appleMusicHelper" / name)
+        self.fav2 = FakeObj("Favorite Songs 2")
+        self.sidebar = FakeObj("Playlists", [self.fav2])
+        sys.modules["api"]._focus = None
+
+    def tearDown(self):
+        apple_music._settings_file = self._original_settings_file
+        self._tmp.cleanup()
+
+    def _window(self, title, rows=()):
+        window = FakeObj(title, [self.sidebar, FakeObj("Songs", list(rows))])
+        sys.modules["api"]._foreground = window
+        return window
+
+    def _run_waits(self):
+        while _timers:
+            _timers.pop(0).func()
+
+    def test_save_bookmarks_what_is_playing(self):
+        self._window("One Track Mind - Naïka")
+        module = _make_module()
+        module.script_saveBookmark(None)
+        self.assertTrue(any(
+            "bookmarked One Track Mind by Naïka in Favorite Songs 2" in m and "Ashley" in m
+            for m in _messages
+        ))
+        saved = apple_music._read_bookmarks()
+        self.assertEqual(saved["favorite songs 2"]["song"], "One Track Mind - Naïka")
+
+    def test_save_with_nothing_playing_says_so_and_saves_nothing(self):
+        self._window("Apple Music")
+        _make_module().script_saveBookmark(None)
+        self.assertTrue(any("can't tell which song you're on" in m for m in _messages))
+        self.assertEqual(apple_music._read_bookmarks(), {})
+
+    def test_resume_with_no_bookmark_says_how_to_make_one(self):
+        self._window("Apple Music")
+        _make_module().script_resumeBookmark(None)
+        self.assertTrue(any("haven't bookmarked a song in Favorite Songs 2" in m for m in _messages))
+
+    def test_resume_opens_playlist_then_plays_the_bookmarked_song(self):
+        self._window("One Track Mind - Naïka")
+        module = _make_module()
+        module.script_saveBookmark(None)
+        # Later: something else is playing, and the playlist shows its rows.
+        other = FakeObj("Imagine, John Legend")
+        wanted = FakeObj("One Track Mind, Naïka, 3:12")
+        self._window("Imagine - John Legend", [other, wanted])
+        _messages.clear()
+        module.script_resumeBookmark(None)
+        self.assertTrue(self.fav2.action_called, "opens the playlist first")
+        self.assertEqual(_messages, [], "waits for the playlist to open before looking")
+        self._run_waits()
+        self.assertTrue(wanted.focused)
+        self.assertFalse(other.focused)
+        self.assertIn("enter", sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names)
+        self.assertTrue(any(
+            "picking up Favorite Songs 2 where you left off, with One Track Mind by Naïka" in m
+            for m in _messages
+        ))
+
+    def test_resume_skips_the_now_playing_bar(self):
+        self._window("One Track Mind - Naïka")
+        module = _make_module()
+        module.script_saveBookmark(None)
+        bar = FakeObj("Now Playing: One Track Mind - Naïka")
+        row = FakeObj("One Track Mind, Naïka")
+        self._window("One Track Mind - Naïka", [bar, row])
+        module.script_resumeBookmark(None)
+        self._run_waits()
+        self.assertTrue(row.focused)
+        self.assertFalse(bar.focused)
+
+    def test_resume_when_song_is_not_on_screen_says_so_plainly(self):
+        self._window("One Track Mind - Naïka")
+        module = _make_module()
+        module.script_saveBookmark(None)
+        self._window("Apple Music", [FakeObj("Imagine, John Legend")])
+        _messages.clear()
+        module.script_resumeBookmark(None)
+        self._run_waits()
+        self.assertTrue(any("couldn't find One Track Mind by Naïka on the screen" in m for m in _messages))
+        self.assertNotIn("enter", sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names)
+
+    def test_each_playlist_keeps_its_own_bookmark(self):
+        albanian = FakeObj("Albanian Lex")
+        self.sidebar.children.append(albanian)
+        self._window("Song A - Artist A")
+        module = _make_module()
+        module.script_saveBookmark(None)
+        module._playlist = "Albanian Lex"
+        self._window("Song B - Artist B")
+        module.script_saveBookmark(None)
+        saved = apple_music._read_bookmarks()
+        self.assertEqual(saved["favorite songs 2"]["song"], "Song A - Artist A")
+        self.assertEqual(saved["albanian lex"]["song"], "Song B - Artist B")
+
+
+class TestPlayFromStartToggle(unittest.TestCase):
+    """Play from the start on: NVDA+Alt+G plays from song 1. Off: from the bookmark."""
+
+    def setUp(self):
+        import tempfile
+
+        _messages.clear()
+        _timers.clear()
+        sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names.clear()
+        self._tmp = tempfile.TemporaryDirectory()
+        self._original_settings_file = apple_music._settings_file
+        tmp = self._tmp.name
+        apple_music._settings_file = lambda name: str(Path(tmp) / "appleMusicHelper" / name)
+        self.fav2 = FakeObj("Favorite Songs 2")
+        self.play = FakeObj("Play")
+        self.row = FakeObj("One Track Mind, Naïka, 3:12")
+        self.window = FakeObj(
+            "One Track Mind - Naïka",
+            [FakeObj("Playlists", [self.fav2]), self.play, FakeObj("Songs", [self.row])],
+        )
+        sys.modules["api"]._foreground = self.window
+        sys.modules["api"]._focus = None
+
+    def tearDown(self):
+        apple_music._settings_file = self._original_settings_file
+        self._tmp.cleanup()
+
+    def _run_waits(self):
+        while _timers:
+            _timers.pop(0).func()
+
+    def test_on_by_default_and_plays_from_the_first_song(self):
+        self.assertTrue(apple_music._play_from_start_on())
+        _make_module().script_playFavoriteSongs2FromStart(None)
+        self.assertTrue(self.play.action_called)
+        self.assertTrue(any("playing Favorite Songs 2 from the beginning" in m for m in _messages))
+
+    def test_toggle_switches_off_and_on_and_is_remembered(self):
+        module = _make_module()
+        module.script_togglePlayFromStart(None)
+        self.assertFalse(apple_music._play_from_start_on())
+        self.assertTrue(any("Play from the start is off" in m and "Ashley" in m for m in _messages))
+        # A new module, like after NVDA restarts, still sees it off.
+        self.assertFalse(apple_music._play_from_start_on())
+        _messages.clear()
+        _make_module().script_togglePlayFromStart(None)
+        self.assertTrue(apple_music._play_from_start_on())
+        self.assertTrue(any("Play from the start is on" in m for m in _messages))
+
+    def test_off_picks_up_at_the_bookmark(self):
+        module = _make_module()
+        module.script_saveBookmark(None)
+        module.script_togglePlayFromStart(None)
+        _messages.clear()
+        module.script_playFavoriteSongs2FromStart(None)
+        self._run_waits()
+        self.assertFalse(self.play.action_called, "must not start from song 1")
+        self.assertTrue(self.row.focused)
+        self.assertTrue(any("picking up Favorite Songs 2 where you left off" in m for m in _messages))
+
+    def test_off_with_no_bookmark_starts_from_the_beginning_and_says_so(self):
+        module = _make_module()
+        module.script_togglePlayFromStart(None)
+        _messages.clear()
+        module.script_playFavoriteSongs2FromStart(None)
+        self.assertTrue(self.play.action_called)
+        self.assertTrue(any("haven't bookmarked a song in Favorite Songs 2 yet" in m for m in _messages))
+
+    def test_menu_says_which_way_it_is_set(self):
+        module = _make_module()
+        labels = module._menu_labels()
+        self.assertIn("Play Favorite Songs 2 from the start (NVDA+Alt+G)", labels)
+        self.assertIn("Play from the start of the playlist, now on (NVDA+Alt+Shift+G)", labels)
+        module.script_togglePlayFromStart(None)
+        labels = module._menu_labels()
+        self.assertIn("Play Favorite Songs 2 from where I left off (NVDA+Alt+G)", labels)
+        self.assertIn("Play from the start of the playlist, now off (NVDA+Alt+Shift+G)", labels)
 
 
 if __name__ == "__main__":

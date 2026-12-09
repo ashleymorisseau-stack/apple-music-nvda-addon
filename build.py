@@ -57,7 +57,7 @@ def main():
     # imports them from the project root; the NVDA add-on needs its
     # own copies inside addon/appModules/, so copy them in and check
     # each copy matches the original.
-    for shared in ("voice.py", "autoplay.py", "sharing.py"):
+    for shared in ("voice.py", "autoplay.py", "sharing.py", "bookmarks.py"):
         src = ROOT / shared
         dst = ADDON_DIR / "appModules" / shared
         if not src.is_file():
@@ -76,6 +76,7 @@ def main():
         "appModules/voice.py",
         "appModules/autoplay.py",
         "appModules/sharing.py",
+        "appModules/bookmarks.py",
     ):
         path = ADDON_DIR / rel
         if not path.is_file():
