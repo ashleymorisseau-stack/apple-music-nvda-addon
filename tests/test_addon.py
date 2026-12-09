@@ -435,11 +435,18 @@ class TestChosenPlaylist(unittest.TestCase):
     def test_add_song_uses_chosen_playlist(self):
         module, _shown = self._choose("Albanian Lex")
         _messages.clear()
+        _timers.clear()
         song = FakeObj("One Track Mind - Naika")
-        add = FakeObj("Add to Playlist")
         sys.modules["api"]._focus = song
-        sys.modules["api"]._foreground = FakeObj("Apple Music", [self.sidebar, add])
         module.script_addFocusedSongToFavoriteSongs2(None)
+        # The song's menu opens; focus moves to its first item.
+        sub_albanian = FakeObj("Albanian Lex")
+        add = FakeObj("Add to Playlist", [FakeObj("Favorite Songs 2"), sub_albanian])
+        menu = FakeObj("Context", [FakeObj("Play Next"), add])
+        sys.modules["api"]._focus = FakeObj("Play Next", parent=menu)
+        _timers[0].func()
+        _timers[1].func()
+        self.assertTrue(sub_albanian.action_called)
         self.assertTrue(any("added One Track Mind by Naika to Albanian Lex" in m for m in _messages))
 
     def test_cancelled_list_changes_nothing(self):
@@ -460,6 +467,84 @@ class TestChosenPlaylist(unittest.TestCase):
         self.assertIs(apple_music._find_playlist(root, "Favorite Songs"), shorter)
         self.assertIs(apple_music._find_playlist(root, "favorite songs 2"), longer)
         self.assertIs(apple_music._find_playlist(root, "Favorite"), longer)
+
+
+class TestAddToPlaylist(unittest.TestCase):
+    """Add a song: open its menu, choose Add to Playlist, then the playlist."""
+
+    def setUp(self):
+        _messages.clear()
+        _timers.clear()
+        sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names.clear()
+        # The sidebar has a playlist with the same name. It must never
+        # be the one activated: that opens the playlist instead.
+        self.sidebar_fav = FakeObj("Favorite Songs 2")
+        sys.modules["api"]._foreground = FakeObj(
+            "Apple Music", [FakeObj("Playlists", [self.sidebar_fav])]
+        )
+        self.song = FakeObj("One Track Mind - Naika")
+        sys.modules["api"]._focus = self.song
+
+    def _menu(self, add_children=None, add_name="Add to Playlist"):
+        self.add = FakeObj(add_name, add_children or [])
+        self.menu = FakeObj("Context", [FakeObj("Play Next"), self.add, FakeObj("Share")])
+        return FakeObj("Play Next", parent=self.menu)
+
+    def test_waits_for_each_menu_and_adds_from_the_menu_not_the_sidebar(self):
+        menu_fav = FakeObj("Favorite Songs 2")
+        module = _make_module()
+        module.script_addFocusedSongToFavoriteSongs2(None)
+        self.assertIn("applications", sys.modules["keyboardHandler"].KeyboardInputGesture.sent_names)
+        self.assertEqual(_messages, [], "nothing is said before the menu has had time to open")
+        self.assertEqual(len(_timers), 1)
+        sys.modules["api"]._focus = self._menu([FakeObj("Favorite Songs"), menu_fav])
+        _timers[0].func()
+        self.assertTrue(self.add.action_called)
+        self.assertEqual(len(_timers), 2, "waits again for the playlist list to open")
+        _timers[1].func()
+        self.assertTrue(menu_fav.action_called)
+        self.assertFalse(self.sidebar_fav.action_called, "must not open the sidebar playlist")
+        self.assertEqual(
+            _messages, ["Got it, Ashley, I've added One Track Mind by Naika to Favorite Songs 2 for you."]
+        )
+
+    def test_exact_name_only_so_favorite_songs_does_not_match(self):
+        wrong = FakeObj("Favorite Songs")
+        module = _make_module()
+        module.script_addFocusedSongToFavoriteSongs2(None)
+        sys.modules["api"]._focus = self._menu([wrong])
+        _timers[0].func()
+        _timers[1].func()
+        self.assertFalse(wrong.action_called)
+        self.assertTrue(any("couldn't find Favorite Songs 2 in it" in m for m in _messages))
+
+    def test_finds_playlist_in_submenu_that_took_focus(self):
+        module = _make_module()
+        module.script_addFocusedSongToFavoriteSongs2(None)
+        sys.modules["api"]._focus = self._menu([])
+        _timers[0].func()
+        target = FakeObj("Favorite Songs 2")
+        submenu = FakeObj("Add to Playlist", [FakeObj("New Playlist"), target])
+        sys.modules["api"]._focus = FakeObj("New Playlist", parent=submenu)
+        _timers[1].func()
+        self.assertTrue(target.action_called)
+        self.assertTrue(any("I've added One Track Mind by Naika" in m for m in _messages))
+
+    def test_menu_without_add_to_playlist_says_what_to_do(self):
+        module = _make_module()
+        module.script_addFocusedSongToFavoriteSongs2(None)
+        sys.modules["api"]._focus = self._menu(add_name="Copy Link")
+        _timers[0].func()
+        self.assertEqual(len(_timers), 1, "stops instead of guessing")
+        self.assertTrue(any("couldn't find Add to Playlist" in m and "Ashley" in m for m in _messages))
+
+    def test_menu_that_never_opened_changes_nothing(self):
+        module = _make_module()
+        module.script_addFocusedSongToFavoriteSongs2(None)
+        # Focus is still on the song: no menu opened.
+        _timers[0].func()
+        self.assertFalse(self.sidebar_fav.action_called)
+        self.assertTrue(any("couldn't find Add to Playlist" in m for m in _messages))
 
 
 class TestMenu(unittest.TestCase):

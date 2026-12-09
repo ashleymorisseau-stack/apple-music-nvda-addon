@@ -98,6 +98,82 @@ def _load_autoplay_module():
 
 _autoplay = _load_autoplay_module()
 
+
+def _load_shared(name):
+    """Load a shared logic file (copied into appModules by build.py), or None."""
+    try:
+        import importlib.util
+        import os
+
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+        spec = importlib.util.spec_from_file_location("apple_music_helper_" + name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+# Share a playlist by text message (sharing.py). If it is missing, the
+# share shortcut says so and nothing else in the add-on is affected.
+_sharing = _load_shared("sharing")
+
+
+def _friends_path():
+    """friends.txt in NVDA's settings folder, under appleMusicHelper.
+
+    Outside the add-on folder on purpose: add-on updates never erase
+    it, and it is never packed into the add-on that gets shared.
+    """
+    import os
+
+    try:
+        import globalVars
+        base = globalVars.appArgs.configPath
+    except Exception:
+        base = os.path.join(os.environ.get("APPDATA", ""), "nvda")
+    return os.path.join(base, "appleMusicHelper", "friends.txt")
+
+
+def _read_friends():
+    """Return (friends, problems) from friends.txt. A missing file means no friends yet."""
+    try:
+        with open(_friends_path(), "r", encoding="utf-8-sig") as handle:
+            text = handle.read()
+    except OSError:
+        return [], []
+    return _sharing.parse_friends(text)
+
+
+def _open_uri(uri):
+    """Open a link with the program Windows uses for it (Phone Link for sms:)."""
+    try:
+        import os
+
+        os.startfile(uri)
+        return True
+    except Exception:
+        return False
+
+
+def _get_clipboard():
+    try:
+        return api.getClipData() or ""
+    except Exception:
+        return ""
+
+
+def _set_clipboard(text):
+    try:
+        return bool(api.copyToClip(text))
+    except Exception:
+        return False
+
+
+# Put on the clipboard before Copy Link, so an old link already there
+# is never mistaken for the one Apple Music just copied.
+_CLIPBOARD_PLACEHOLDER = "Apple Music Helper is copying your playlist link"
+
 try:
     import core as _core
 except Exception:
@@ -135,6 +211,7 @@ SHORTCUTS_TEXT = (
     "Download your current playlist, NVDA plus Control plus Shift plus D. "
     "Hear these shortcuts, NVDA plus Control plus H. "
     "Open the Apple Music Helper menu, NVDA plus Control plus Shift plus M. "
+    "Share your current playlist with a friend by text, NVDA plus Control plus Shift plus E. "
     "Voice, switch between Christina and NVDA text, NVDA plus Control plus Shift plus V. "
     "Sync Library help, NVDA plus Control plus Shift plus H."
 )
@@ -227,6 +304,7 @@ MENU_ITEMS = [
     ("Add this song to {playlist}", "NVDA+Control+A", "addFocusedSongToFavoriteSongs2"),
     ("Download this song", "NVDA+Control+D", "downloadFocusedSong"),
     ("Download {playlist}", "NVDA+Control+Shift+D", "downloadFavoriteSongs2"),
+    ("Share {playlist} with a friend by text", "NVDA+Control+Shift+E", "sharePlaylist"),
     ("Voice: switch between Christina and NVDA text", "NVDA+Control+Shift+V", "toggleVoice"),
     ("Sync Library help", "NVDA+Control+Shift+H", "syncLibraryHint"),
     ("Hear all shortcuts", "NVDA+Control+H", "showShortcuts"),
@@ -376,6 +454,51 @@ def _open_context_menu(obj):
     except Exception:
         pass
     return _press_key("applications")
+
+
+# How long to wait for an Apple Music menu or submenu to open after a
+# key press, before looking inside it.
+_MENU_WAIT_MS = 500
+
+
+def _open_menu(focused):
+    """The menu that holds the focused menu item, or None.
+
+    When a menu opens, focus moves to its first item, so the menu is
+    the focused item's parent.
+    """
+    if focused is None:
+        return None
+    try:
+        return getattr(focused, "parent", None)
+    except Exception:
+        return None
+
+
+def _find_in_menu(menu, predicate):
+    """Find an item inside one menu only, never the whole window. Two levels deep."""
+    if menu is None:
+        return None
+    try:
+        children = getattr(menu, "children", []) or []
+    except Exception:
+        return None
+    for child in children:
+        try:
+            name = getattr(child, "name", None)
+            if isinstance(name, str) and predicate(name):
+                return child
+        except Exception:
+            continue
+    for child in children:
+        try:
+            for grandchild in getattr(child, "children", []) or []:
+                name = getattr(grandchild, "name", None)
+                if isinstance(name, str) and predicate(name):
+                    return grandchild
+        except Exception:
+            continue
+    return None
 
 
 def _split_song_name(text):
@@ -1005,6 +1128,14 @@ class AppModule(appModuleHandler.AppModule):
         gesture="kb:NVDA+control+a",
     )
     def script_addFocusedSongToFavoriteSongs2(self, gesture):
+        """Add the focused song to the current playlist, one menu at a time.
+
+        Apple Music opens its menus a moment after a key press, so each
+        step waits before looking. Each step searches only inside the
+        menu that just opened, never the whole window: the sidebar has
+        a playlist with the same name, and activating that one opens the
+        playlist instead of adding the song.
+        """
         playlist = self._playlist
         try:
             song = self._focused_song_name()
@@ -1020,21 +1151,68 @@ class AppModule(appModuleHandler.AppModule):
                     f"then {playlist}."
                 )
                 return
-            root = self._search_root()
-            add = _find_by_name(root, "add to playlist")
-            if add is not None:
-                _activate(add)
-                root = self._search_root()
-                fav = _find_playlist(root, playlist)
-                if fav is not None and _activate(fav):
-                    _speak(f"Got it, Ashley, I've added {pretty} to {playlist} for you.")
-                    return
-            _speak(
-                "Ashley, the menu is open. Choose Add to Playlist, "
-                f"then {playlist} to add " + pretty + "."
-            )
+            self._later(_MENU_WAIT_MS, lambda: self._add_step_menu(playlist, pretty))
         except Exception:
             _speak(f"Ashley, I'm sorry, I couldn't add this song to {playlist}.")
+
+    def _later(self, ms, func):
+        """Run func after ms milliseconds, or right away if NVDA's timer is missing."""
+        if _core is not None:
+            try:
+                _core.callLater(ms, func)
+                return
+            except Exception:
+                pass
+        func()
+
+    def _add_step_menu(self, playlist, pretty):
+        """Step 2: the song's menu is open. Choose Add to Playlist."""
+        try:
+            menu = _open_menu(self._focused())
+            add = _find_in_menu(
+                menu,
+                lambda n: n.strip().lower() == "add to playlist"
+                or n.strip().lower().startswith("add to playlist"),
+            )
+            if add is None:
+                _speak(
+                    "Ashley, the song's menu is open, but I couldn't find Add to Playlist in it. "
+                    f"Arrow to Add to Playlist, then choose {playlist} to add {pretty}."
+                )
+                return
+            if not _activate(add):
+                # A submenu item that has no default action opens with Right Arrow.
+                try:
+                    add.setFocus()
+                except Exception:
+                    pass
+                _press_key("rightArrow")
+            self._later(_MENU_WAIT_MS, lambda: self._add_step_playlist(playlist, pretty, add))
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't add {pretty} to {playlist}.")
+
+    def _add_step_playlist(self, playlist, pretty, add_item):
+        """Step 3: the list of playlists is open. Choose the current playlist."""
+        try:
+            wanted = playlist.strip().lower()
+            target = None
+            # The playlist list may be the item's own children, or the
+            # menu that now has focus. Never the sidebar.
+            for place in (add_item, _open_menu(self._focused())):
+                if place is None:
+                    continue
+                target = _find_in_menu(place, lambda n: n.strip().lower() == wanted)
+                if target is not None:
+                    break
+            if target is not None and _activate(target):
+                _speak(f"Got it, Ashley, I've added {pretty} to {playlist} for you.")
+                return
+            _speak(
+                "Ashley, the Add to Playlist list is open, but I couldn't find "
+                f"{playlist} in it. Arrow to {playlist} and press Enter to add {pretty}."
+            )
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't add {pretty} to {playlist}.")
 
     @script(
         description="Download the focused or playing song for offline listening in Apple Music.",
@@ -1121,6 +1299,133 @@ class AppModule(appModuleHandler.AppModule):
             )
         except Exception:
             _speak(f"Ashley, I'm sorry, the download failed — {playlist} didn't download. Want me to try it again?")
+
+    # -- share a playlist by text message --------------------------------
+    @script(
+        description="Share your current playlist with a friend by text message. You choose the friend, then press Send yourself.",
+        category="Apple Music Helper",
+        gesture="kb:NVDA+control+shift+e",
+    )
+    def script_sharePlaylist(self, gesture):
+        playlist = self._playlist
+        try:
+            if _sharing is None:
+                _speak("Ashley, I'm sorry, sharing isn't available in this add-on right now.")
+                return
+            friends, problems = _read_friends()
+            if not friends:
+                if problems:
+                    _speak(
+                        "Ashley, your share list doesn't have a phone number I can use yet. "
+                        "Check these lines: " + ", ".join(problems) + ". "
+                        "Each line needs a name, a comma, then the phone number."
+                    )
+                else:
+                    _speak(
+                        "Ashley, your share list doesn't have any friends in it yet. "
+                        "Once your friends are added, I'll show you the list here."
+                    )
+                return
+            if problems:
+                _speak(
+                    "Ashley, just so you know, I skipped " + ", ".join(problems)
+                    + " because I couldn't read a phone number for them."
+                )
+            names = [name for name, _number in friends]
+            numbers = dict(friends)
+
+            def chosen(name):
+                # Wait for Apple Music to be back in front before using its menus.
+                self._later(
+                    _MENU_RUN_DELAY_MS,
+                    lambda: self._share_start(playlist, name, numbers.get(name, "")),
+                )
+
+            if not _choose_from_list("Share " + playlist + " with", names, chosen):
+                _speak("Ashley, I'm sorry, I couldn't show your friends list.")
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't share {playlist}.")
+
+    def _share_start(self, playlist, friend, number):
+        """Step 1: open the playlist's menu in the sidebar."""
+        try:
+            found = _find_playlist(self._search_root(), playlist)
+            if found is None:
+                _speak(f"Ashley, I'm sorry, I couldn't find {playlist} to share. Can you check that Sync Library is turned on?")
+                return
+            _set_clipboard(_CLIPBOARD_PLACEHOLDER)
+            if not _open_context_menu(found):
+                _speak(f"Ashley, I'm sorry, I couldn't open the menu for {playlist}.")
+                return
+            self._later(_MENU_WAIT_MS, lambda: self._share_step_menu(playlist, friend, number))
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't share {playlist}.")
+
+    def _share_step_menu(self, playlist, friend, number):
+        """Step 2: the playlist's menu is open. Choose Share."""
+        try:
+            share = _find_in_menu(
+                _open_menu(self._focused()),
+                lambda n: n.strip().lower().startswith("share"),
+            )
+            if share is None:
+                _speak(
+                    f"Ashley, the menu for {playlist} is open, but I couldn't find Share in it. "
+                    "Press Escape to close it."
+                )
+                return
+            if not _activate(share):
+                try:
+                    share.setFocus()
+                except Exception:
+                    pass
+                _press_key("rightArrow")
+            self._later(_MENU_WAIT_MS, lambda: self._share_step_copy(playlist, friend, number, share))
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't share {playlist}.")
+
+    def _share_step_copy(self, playlist, friend, number, share_item):
+        """Step 3: the Share list is open. Choose Copy Link."""
+        try:
+            copy = None
+            for place in (share_item, _open_menu(self._focused())):
+                copy = _find_in_menu(place, lambda n: n.strip().lower() == "copy link")
+                if copy is not None:
+                    break
+            if copy is None or not _activate(copy):
+                _speak(
+                    "Ashley, the Share list is open, but I couldn't find Copy Link in it. "
+                    "Press Escape to close it."
+                )
+                return
+            self._later(_MENU_WAIT_MS, lambda: self._share_step_send(playlist, friend, number))
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't share {playlist}.")
+
+    def _share_step_send(self, playlist, friend, number):
+        """Step 4: the link is on the clipboard. Open a text to the friend."""
+        try:
+            link = _get_clipboard().strip()
+            if not _sharing.is_share_link(link):
+                _speak(
+                    f"Ashley, I'm sorry, Apple Music didn't give me a link for {playlist}, "
+                    "so I didn't open a text."
+                )
+                return
+            uri = _sharing.sms_uri(number, _sharing.message_text(friend, playlist, link))
+            if not uri or not _open_uri(uri):
+                _speak(
+                    f"Ashley, I copied the link to {playlist}, but I couldn't open a text to {friend}. "
+                    "Check that your phone is connected in Phone Link."
+                )
+                return
+            _speak(
+                f"Okay Ashley, I've started a text to {friend} with the link to {playlist}. "
+                "Check it, then press Send. If the message is empty, press Control plus V "
+                "to paste the link."
+            )
+        except Exception:
+            _speak(f"Ashley, I'm sorry, I couldn't share {playlist}.")
 
     @script(
         description="Hear the full Apple Music Helper shortcut list.",
